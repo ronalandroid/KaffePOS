@@ -41,12 +41,12 @@ export default function PosVoucherModal({ voucherModal, onClose, toast }: Props)
           {PROMOS.map((promo) => (
             <button type="button" key={promo.l}
               onClick={() => { setDiscount(promo.v); onClose(); toast.showToast(`Promo ${promo.l} diterapkan!`, 'success'); }}
-              className={`w-full text-left p-5 rounded-2xl border-2 transition-all active:scale-[0.98] flex items-center justify-between group ${discount===promo.v?'border-orange-500 bg-orange-50':'border-stone-100 bg-white hover:border-orange-200 hover:bg-orange-50/40'}`}>
+              className={`w-full text-left p-5 rounded-2xl border-2 transition-[background-color,border-color,transform] motion-reduce:transition-none active:scale-[0.98] flex items-center justify-between group ${discount===promo.v?'border-orange-500 bg-orange-50':'border-stone-100 bg-white hover:border-orange-200 hover:bg-orange-50/40'}`}>
               <div className="flex-1">
                 <p className={`font-black text-lg uppercase tracking-tight ${discount===promo.v?'text-orange-600':'text-stone-800'}`}>{promo.l}</p>
                 <p className="text-stone-400 text-xs font-medium mt-0.5">{promo.d}</p>
               </div>
-              <div className={`size-10 rounded-2xl flex items-center justify-center transition-all ${discount===promo.v?'bg-orange-500 text-white shadow-lg shadow-orange-500/40':'bg-white text-stone-300 border border-stone-200 group-hover:border-stone-300'}`}>
+              <div className={`size-10 rounded-2xl flex items-center justify-center transition-[color,background-color,border-color,box-shadow] ${discount===promo.v?'bg-orange-500 text-white shadow-lg shadow-orange-500/40':'bg-white text-stone-300 border border-stone-200 group-hover:border-stone-300'}`}>
                 <Plus size={20}/>
               </div>
             </button>
@@ -56,7 +56,7 @@ export default function PosVoucherModal({ voucherModal, onClose, toast }: Props)
         <div className="mt-7 pt-6 border-t border-stone-100 flex flex-col gap-4">
           <p className="text-[10px] font-black text-stone-400 uppercase text-center tracking-[0.3em]">Atau input manual di halaman checkout</p>
           <button type="button" onClick={onClose}
-            className="w-full py-5 bg-stone-900 text-white font-black rounded-2xl text-sm shadow-xl active:scale-95 transition-all">
+            className="w-full py-5 bg-stone-900 text-white font-black rounded-2xl text-sm shadow-xl active:scale-95 transition-transform motion-reduce:transition-none">
             Konfirmasi Pilihan
           </button>
         </div>

@@ -25,6 +25,132 @@ const PAYMENT_METHOD_META = {
 
 const paymentMethodOptions = getAvailablePosPaymentMethods().map((id) => ({ id, ...PAYMENT_METHOD_META[id] }));
 
+type SplitMode = 'none' | 'equal' | 'items';
+
+const SPLIT_MODES: { id: SplitMode; label: string }[] = [
+  { id: 'none', label: 'Bayar Penuh' },
+  { id: 'equal', label: 'Bagi Rata' },
+  { id: 'items', label: 'Pisah Item' },
+];
+
+const FAILED_PAYMENT_PHASES = ['failed', 'cancelled', 'expired', 'denied'];
+
+function SplitBillControl({ splitMode, onSelectMode, splitParts, onSelectParts, total }: {
+  splitMode: SplitMode;
+  onSelectMode: (mode: SplitMode) => void;
+  splitParts: number;
+  onSelectParts: (parts: number) => void;
+  total: number;
+}) {
+  return (
+    <div className="mb-5 rounded-2xl border border-stone-200 bg-stone-50/80 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-stone-700">
+          <Split size={16} className="text-[#FF6A00]" /> Split Bill (Bayar Pisah)
+        </span>
+        <div className="flex gap-1.5">
+          {SPLIT_MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => onSelectMode(m.id)}
+              className={`rounded-xl px-2.5 py-1 text-[10px] font-black uppercase transition-colors ${
+                splitMode === m.id
+                  ? 'bg-[#FF6A00] text-white'
+                  : 'bg-white text-stone-500 border border-stone-200'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {splitMode === 'equal' && (
+        <div className="mt-3 flex items-center justify-between gap-2 border-t border-stone-200/70 pt-3">
+          <div className="flex items-center gap-1.5">
+            {[2, 3, 4, 5].map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => onSelectParts(n)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-black ${
+                  splitParts === n ? 'bg-stone-900 text-white' : 'bg-white border border-stone-200 text-stone-600'
+                }`}
+              >
+                {n}x
+              </button>
+            ))}
+          </div>
+          <span className="font-mono text-xs font-black text-[#FF6A00]">
+            {fRp(Math.ceil(total / splitParts))} / orang
+          </span>
+        </div>
+      )}
+
+      {splitMode === 'items' && (
+        <p className="mt-2 text-[11px] font-semibold text-stone-500">
+          Centang item di Ringkasan Order bawah yang ingin dibayar sekarang. Sisa item tetap tersimpan di keranjang/meja.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function PaymentStatusBanner({ show, message, paymentPhase, checkingOut, paymentOrder, paymentStatus }: {
+  show: boolean;
+  message: string | null;
+  paymentPhase: PaymentPhase;
+  checkingOut: boolean;
+  paymentOrder: SecurePaymentCreateResponse | null;
+  paymentStatus: SecurePaymentOrderStatus | null;
+}) {
+  const isFailed = FAILED_PAYMENT_PHASES.includes(paymentPhase);
+  return (
+    <div role="status" aria-live="polite" aria-atomic="true">
+      {show && (
+        <div className={`mb-6 rounded-2xl border px-4 py-3 text-sm font-bold ${paymentPhase==='success'?'border-emerald-200 bg-emerald-50 text-emerald-700':isFailed?'border-rose-200 bg-rose-50 text-rose-700':'border-orange-200 bg-orange-50 text-orange-700'}`}>
+          <div className="flex items-start gap-2">
+            {isFailed?<AlertCircle size={20} aria-hidden="true"/>:<RefreshCw size={20} aria-hidden="true" className={checkingOut?'animate-spin':''}/>}
+            <div>
+              <p>{message}</p>
+              {paymentOrder && <p className="mt-1 text-[11px] font-black uppercase tracking-wider opacity-70">{paymentOrder.order_id}</p>}
+              {paymentStatus?.transaction_status && <p className="mt-1 text-[11px] font-black uppercase tracking-wider opacity-70">Status: {paymentStatus.transaction_status}</p>}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PaymentMethodGrid({ method, onSelect, isOnline }: {
+  method: PaymentMethod;
+  onSelect: (method: PaymentMethod) => void;
+  isOnline: boolean;
+}) {
+  return (
+    <div className="space-y-3 mb-7">
+      <p className="text-[11px] font-black text-stone-400 uppercase tracking-widest ml-1">Metode Pembayaran</p>
+      <div className={`grid gap-2.5 ${paymentMethodOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+        {paymentMethodOptions.map((m) => {
+          const Icon = m.icon;
+          return (
+            <button type="button" key={m.id} onClick={() => onSelect(m.id)}
+              disabled={!isOnline && !canProcessPosPaymentOffline(m.id)}
+              aria-pressed={method === m.id}
+              className={`flex flex-col items-center justify-center gap-2 py-4 rounded-2xl border-2 font-black text-[12px] transition-[color,background-color,border-color,box-shadow,opacity] disabled:opacity-30 ${method===m.id?'border-[#FF6A00] bg-orange-50 shadow-[0_4px_16px_rgba(255,106,0,0.15)]':'border-stone-100 text-stone-500 bg-white hover:border-stone-200'}`}
+              style={method===m.id?{color:'var(--brand-orange-text)'}:undefined}>
+              <span className={`flex size-9 items-center justify-center rounded-xl ${method===m.id?'bg-[#FF6A00] text-white':'bg-stone-50 text-stone-400'}`}><Icon size={20}/></span>
+              <span className="leading-none">{m.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 type Props = {
   paymentModal: PosModalBehavior;
   onClose: () => void;
@@ -102,7 +228,7 @@ export default function PosPaymentModal({
   const isOnline = useStore((s) => s.isOnline);
   const paymentMessage = getPaymentMessage(paymentPhase);
 
-  const [splitMode, setSplitMode] = useState<'none' | 'equal' | 'items'>('none');
+  const [splitMode, setSplitMode] = useState<SplitMode>('none');
   const [splitParts, setSplitParts] = useState<number>(2);
   const [selectedSplitIds, setSelectedSplitIds] = useState<string[]>([]);
 
@@ -118,6 +244,13 @@ export default function PosPaymentModal({
   const effectiveTotal = isSplitItemsActive ? splitItemsTotal : total;
   const effectivePaid = isSplitItemsActive ? (method === 'Tunai' ? parseInt(cash) || 0 : effectiveTotal) : paid;
   const effectiveChange = isSplitItemsActive ? Math.max(0, effectivePaid - effectiveTotal) : change;
+
+  const selectSplitMode = (mode: SplitMode) => {
+    setSplitMode(mode);
+    if (mode === 'items' && selectedSplitIds.length === 0 && cart[0]) {
+      setSelectedSplitIds([cart[0].id]);
+    }
+  };
 
   const toggleSplitItem = (itemId: string) => {
     setSelectedSplitIds((prev) =>
@@ -173,66 +306,13 @@ export default function PosPaymentModal({
 
         {/* Majoo Split Bill Control */}
         {cart.length > 0 && (
-          <div className="mb-5 rounded-2xl border border-stone-200 bg-stone-50/80 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-stone-700">
-                <Split size={16} className="text-[#FF6A00]" /> Split Bill (Bayar Pisah)
-              </span>
-              <div className="flex gap-1.5">
-                {[
-                  { id: 'none', label: 'Bayar Penuh' },
-                  { id: 'equal', label: 'Bagi Rata' },
-                  { id: 'items', label: 'Pisah Item' },
-                ].map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      setSplitMode(m.id as 'none' | 'equal' | 'items');
-                      if (m.id === 'items' && selectedSplitIds.length === 0 && cart[0]) {
-                        setSelectedSplitIds([cart[0].id]);
-                      }
-                    }}
-                    className={`rounded-xl px-2.5 py-1 text-[10px] font-black uppercase transition-colors ${
-                      splitMode === m.id
-                        ? 'bg-[#FF6A00] text-white'
-                        : 'bg-white text-stone-500 border border-stone-200'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {splitMode === 'equal' && (
-              <div className="mt-3 flex items-center justify-between gap-2 border-t border-stone-200/70 pt-3">
-                <div className="flex items-center gap-1.5">
-                  {[2, 3, 4, 5].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => setSplitParts(n)}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-black ${
-                        splitParts === n ? 'bg-stone-900 text-white' : 'bg-white border border-stone-200 text-stone-600'
-                      }`}
-                    >
-                      {n}x
-                    </button>
-                  ))}
-                </div>
-                <span className="font-mono text-xs font-black text-[#FF6A00]">
-                  {fRp(Math.ceil(total / splitParts))} / orang
-                </span>
-              </div>
-            )}
-
-            {splitMode === 'items' && (
-              <p className="mt-2 text-[11px] font-semibold text-stone-500">
-                Centang item di Ringkasan Order bawah yang ingin dibayar sekarang. Sisa item tetap tersimpan di keranjang/meja.
-              </p>
-            )}
-          </div>
+          <SplitBillControl
+            splitMode={splitMode}
+            onSelectMode={selectSplitMode}
+            splitParts={splitParts}
+            onSelectParts={setSplitParts}
+            total={total}
+          />
         )}
 
         {/* Order summary */}
@@ -276,26 +356,20 @@ export default function PosPaymentModal({
 
         {/* QRIS payment status banner. The live region stays mounted (empty when idle)
             so screen readers announce each payment-phase change to the cashier. */}
-        <div role="status" aria-live="polite" aria-atomic="true">
-          {paymentMessage && method === 'QRIS' && (
-            <div className={`mb-6 rounded-2xl border px-4 py-3 text-sm font-bold ${paymentPhase==='success'?'border-emerald-200 bg-emerald-50 text-emerald-700':['failed','cancelled','expired','denied'].includes(paymentPhase)?'border-rose-200 bg-rose-50 text-rose-700':'border-orange-200 bg-orange-50 text-orange-700'}`}>
-              <div className="flex items-start gap-2">
-                {['failed','cancelled','expired','denied'].includes(paymentPhase)?<AlertCircle size={20} aria-hidden="true"/>:<RefreshCw size={20} aria-hidden="true" className={checkingOut?'animate-spin':''}/>}
-                <div>
-                  <p>{paymentMessage}</p>
-                  {paymentOrder && <p className="mt-1 text-[11px] font-black uppercase tracking-wider opacity-70">{paymentOrder.order_id}</p>}
-                  {paymentStatus?.transaction_status && <p className="mt-1 text-[11px] font-black uppercase tracking-wider opacity-70">Status: {paymentStatus.transaction_status}</p>}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        <PaymentStatusBanner
+          show={!!paymentMessage && method === 'QRIS'}
+          message={paymentMessage}
+          paymentPhase={paymentPhase}
+          checkingOut={checkingOut}
+          paymentOrder={paymentOrder}
+          paymentStatus={paymentStatus}
+        />
 
         {/* Customer name + loyalty + discount */}
         <div className="space-y-4 mb-7">
           <div>
             <label htmlFor="pos-customer-name" className="text-[11px] font-black tracking-wider text-stone-400 uppercase block mb-2 ml-1">Nama Pelanggan (Opsional)</label>
-            <input id="pos-customer-name" value={custName} onChange={e => setCustName(e.target.value)} placeholder="Contoh: Budi - Meja 05" className="h-14 w-full bg-stone-50 border-2 border-stone-100 rounded-2xl px-5 text-[16px] font-bold focus:outline-none focus:border-[#FF6A00] focus:ring-4 focus:ring-[#FF6A00]/40 transition-all"/>
+            <input id="pos-customer-name" value={custName} onChange={e => setCustName(e.target.value)} placeholder="Contoh: Budi - Meja 05" className="h-14 w-full bg-stone-50 border-2 border-stone-100 rounded-2xl px-5 text-[16px] font-bold focus:outline-none focus:border-[#FF6A00] focus:ring-4 focus:ring-[#FF6A00]/40 transition-[border-color,box-shadow]"/>
           </div>
 
           <LoyaltyCheckoutModal
@@ -327,7 +401,7 @@ export default function PosPaymentModal({
                 value={discount || ''}
                 onChange={e => setDiscount(e.target.value)}
                 placeholder="10% atau 5000"
-                className={`w-full h-14 bg-stone-50 border-2 rounded-2xl px-5 text-[16px] focus:outline-none focus:ring-4 focus:ring-[#FF6A00]/40 transition-all font-bold ${
+                className={`w-full h-14 bg-stone-50 border-2 rounded-2xl px-5 text-[16px] focus:outline-none focus:ring-4 focus:ring-[#FF6A00]/40 transition-[color,background-color,border-color,box-shadow] font-bold ${
                   discAmt > 0 ? 'border-green-300 bg-green-50 text-green-600' : 'border-stone-100 focus:border-[#FF6A00]'
                 }`}
               />
@@ -338,24 +412,7 @@ export default function PosPaymentModal({
 
         {/* Payment method — compact grid. POS QRIS is hidden while it is switched off
             (see src/lib/posPayments.ts). */}
-        <div className="space-y-3 mb-7">
-          <p className="text-[11px] font-black text-stone-400 uppercase tracking-widest ml-1">Metode Pembayaran</p>
-          <div className={`grid gap-2.5 ${paymentMethodOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
-            {paymentMethodOptions.map((m) => {
-              const Icon = m.icon;
-              return (
-                <button type="button" key={m.id} onClick={() => setMethod(m.id)}
-                  disabled={!isOnline && !canProcessPosPaymentOffline(m.id)}
-                  aria-pressed={method === m.id}
-                  className={`flex flex-col items-center justify-center gap-2 py-4 rounded-2xl border-2 font-black text-[12px] transition-all disabled:opacity-30 ${method===m.id?'border-[#FF6A00] bg-orange-50 shadow-[0_4px_16px_rgba(255,106,0,0.15)]':'border-stone-100 text-stone-500 bg-white hover:border-stone-200'}`}
-                  style={method===m.id?{color:'var(--brand-orange-text)'}:undefined}>
-                  <span className={`flex size-9 items-center justify-center rounded-xl ${method===m.id?'bg-[#FF6A00] text-white':'bg-stone-50 text-stone-400'}`}><Icon size={20}/></span>
-                  <span className="leading-none">{m.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <PaymentMethodGrid method={method} onSelect={setMethod} isOnline={isOnline} />
 
         {/* Cash received section */}
         {method === 'Tunai' && (
