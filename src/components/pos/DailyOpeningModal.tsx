@@ -105,14 +105,16 @@ export function useNeedsOpeningCash(
 // ── Komponen Dialog ───────────────────────────────────────────────
 interface Props {
   cashierName: string;
+  /** Account that records the opening cash; an offline entry is sent only for it. */
+  userId?:     string | null;
   toast:       { showToast: (m: string, t?: ToastType) => void };
   onDone:      () => void;
 }
 
 const QUICK = [50_000, 100_000, 200_000, 300_000, 500_000, 1_000_000];
 
-export default function DailyOpeningModal({ cashierName, toast, onDone }: Props) {
-  const { saveCashRegister, isOnline } = useStore();
+export default function DailyOpeningModal({ cashierName, userId, toast, onDone }: Props) {
+  const { saveCashRegister, isOnline, storeId } = useStore();
   const [amount, setAmount] = useState('');
   const [note,   setNote]   = useState('');
   const [saving, setSaving] = useState(false);
@@ -135,12 +137,19 @@ export default function DailyOpeningModal({ cashierName, toast, onDone }: Props)
 
     if (!isOnline) {
       // ── OFFLINE: simpan di perangkat sampai server menerimanya ──────────────
+      // Disimpan bersama toko dan akunnya, supaya tidak terkirim ke toko lain.
+      if (!storeId || !userId) {
+        toast.showToast('Saldo awal belum bisa disimpan di perangkat. Coba lagi saat online.', 'warning');
+        setSaving(false);
+        saveInFlight.current = false;
+        return;
+      }
       enqueueOfflineOpeningCash({
         amount: numVal,
         note: note.trim() || 'Saldo awal buka toko',
         opened_by: cashierName,
         date: new Date().toISOString(),
-      });
+      }, { storeId, userId });
       setLastOpeningDate();
       toast.showToast(`Saldo awal ${fRp(numVal)} tersimpan di perangkat. Terkirim otomatis saat online.`, 'success');
       setSaving(false);

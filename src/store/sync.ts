@@ -36,6 +36,7 @@ import {
   parkOfflineOperation,
   processOfflineOutbox,
   readOfflineOutbox,
+  removeOfflineOutboxItem,
   type OfflineOperationType,
   type OfflineOutboxItem,
 } from '@/lib/offlineQueue';
@@ -108,6 +109,33 @@ function savePendingWrites(storeId: string | null, writes: PendingWrite[]) {
     console.error('[KaffePOS] pending_writes.persist_failed', { storeId, count: writes.length, error: e });
   }
 }
+/**
+ * Three-way merge for a flush that saves its own result: `base` is what the flush owned
+ * when it last read or saved, `ours` is what it wants to keep of that, `current` is what is stored now.
+ * Writes added since `base` (an offline save during the flush) are kept, and writes
+ * removed since `base` (a create cancelled by its delete) stay removed.
+ */
+export function mergePendingWrites(base: PendingWrite[], ours: PendingWrite[], current: PendingWrite[]): PendingWrite[] {
+  const key = (pw: PendingWrite) => JSON.stringify(pw);
+  const baseLeft = new Map<string, number>();
+  for (const pw of base) baseLeft.set(key(pw), (baseLeft.get(key(pw)) ?? 0) + 1);
+  const added: PendingWrite[] = [];
+  for (const pw of current) {
+    const left = baseLeft.get(key(pw)) ?? 0;
+    if (left > 0) baseLeft.set(key(pw), left - 1);
+    else added.push(pw);
+  }
+  // Whatever of `base` is not in `current` any more was removed by someone else.
+  const removed = baseLeft;
+  const kept = ours.filter((pw) => {
+    const count = removed.get(key(pw)) ?? 0;
+    if (count === 0) return true;
+    removed.set(key(pw), count - 1);
+    return false;
+  });
+  return [...kept, ...added];
+}
+
 export function addPendingWrite(storeId: string | null, pw: PendingWrite) {
   const writes = getPendingWrites(storeId);
   writes.push(pw);
@@ -158,16 +186,49 @@ function refuseDemoWrites(handlers: OutboxHandlers): OutboxHandlers {
   ])) as OutboxHandlers;
 }
 
+function pendingWriteRowId(pw: PendingWrite): string | undefined {
+  if (pw.id) return pw.id;
+  const dataId = pw.data?.id;
+  return dataId === undefined || dataId === null ? undefined : String(dataId);
+}
+
+/**
+ * The row a replayed delete targets is not on the server. If its create or an update is
+ * still waiting on this device (queued, or parked in the sync center), sending it later
+ * would bring the deleted row back: cancel it with the delete, so create-then-delete
+ * offline ends with nothing.
+ */
+async function cancelWritesForDeletedRow(storeId: string, pw: PendingWrite) {
+  const rowId = pendingWriteRowId(pw);
+  if (!rowId) return;
+  const matches = (other: PendingWrite | undefined) => !!other
+    && other.table === pw.table
+    && other.op !== 'delete'
+    && pendingWriteRowId(other) === rowId;
+  const writes = getPendingWrites(storeId);
+  const kept = writes.filter((other) => !matches(other));
+  if (kept.length !== writes.length) savePendingWrites(storeId, kept);
+  for (const item of await readOfflineOutbox(storeId)) {
+    if (item.operation !== 'legacy.pending_write' || item.sync_status === 'resolved' || item.sync_status === 'synced') continue;
+    if (matches(item.payload as unknown as PendingWrite)) await removeOfflineOutboxItem(storeId, item.id);
+  }
+}
+
 /**
  * Replays one queued write. A delete the server answers with 404 already reached the
- * state the user asked for (someone removed the row first), so it counts as done. A 404
- * on a create or update is still shown in the sync center.
+ * state the user asked for (someone removed the row first, or it was created offline and
+ * never sent), so it counts as done, and any create or update for that row still waiting
+ * on this device is cancelled with it. A 404 on a create or update is still shown in the
+ * sync center.
  */
-export async function replayPendingWrite(pw: PendingWrite) {
+export async function replayPendingWrite(pw: PendingWrite, storeId?: string | null) {
   try {
     await sendPendingWrite(pw);
   } catch (error) {
-    if (pw.op === 'delete' && error instanceof ApiError && error.status === 404) return;
+    if (pw.op === 'delete' && error instanceof ApiError && error.status === 404) {
+      if (storeId) await cancelWritesForDeletedRow(storeId, pw);
+      return;
+    }
     throw error;
   }
 }
@@ -213,6 +274,17 @@ export async function flushPending() {
   useStore.setState({ syncing: true, syncStatus: 'syncing' });
   await updateSyncIndicators(storeId, { syncing: true });
 
+  // Each save merges with what is stored now, so a write queued while this flush runs
+  // (e.g. opening cash after a dropped connection) is never overwritten.
+  let savedBase = writes;
+  const saveMerged = (ours: PendingWrite[]) => {
+    const merged = mergePendingWrites(savedBase, ours, getPendingWrites(storeId));
+    savePendingWrites(storeId, merged);
+    // Only what this flush owns is the base: writes added by others stay "added" next time.
+    savedBase = ours;
+    return merged;
+  };
+
   const parked: string[] = [];
   // Written to the outbox during this flush; the outbox pass below must not send them again.
   const parkedIds = new Set<string>();
@@ -221,7 +293,7 @@ export async function flushPending() {
     for (const pw of batch) {
       try {
         assertDemoWriteAllowed();
-        await replayPendingWrite(pw);
+        await replayPendingWrite(pw, storeId);
       } catch (e) {
         // Log which offline write failed so a failing item leaves a diagnostic trail.
         console.error('[KaffePOS] pending_write.flush_failed', { table: pw.table, op: pw.op, id: pw.id, error: e });
@@ -254,7 +326,7 @@ export async function flushPending() {
   // the server. Deletes go after it, so a sale made before an offline delete still finds
   // its ingredient.
   const remaining: PendingWrite[] = await replayLegacy(writes.filter((pw) => pw.op !== 'delete'));
-  savePendingWrites(storeId, [...remaining, ...writes.filter((pw) => pw.op === 'delete')]);
+  saveMerged([...remaining, ...writes.filter((pw) => pw.op === 'delete')]);
   const queuedSetup: PendingWrite[] = [
     ...remaining,
     ...(await readOfflineOutbox(storeId))
@@ -350,12 +422,12 @@ export async function flushPending() {
     },
     // A refused legacy write parked in the outbox; Ulangi in the sync center lands here.
     'legacy.pending_write': async (item) => {
-      await replayPendingWrite(item.payload as unknown as PendingWrite);
+      await replayPendingWrite(item.payload as unknown as PendingWrite, storeId);
     },
   }), { skipIds: parkedIds });
 
   remaining.push(...await replayLegacy(writes.filter((pw) => pw.op === 'delete')));
-  savePendingWrites(storeId, remaining);
+  const stillQueued = saveMerged(remaining);
 
   if (parked.length > 0) {
     const reason = parked[0].replace(/[.\s]+$/, '');
@@ -363,10 +435,10 @@ export async function flushPending() {
     import('@/utils/toast').then(m => m.showToast(message, 'error'));
   }
   const finalOutbox = await getOfflineOutboxSummary(storeId);
-  const hasFailures = remaining.length > 0 || parked.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
+  const hasFailures = stillQueued.length > 0 || parked.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
   useStore.setState({
     syncing: false,
-    pendingSyncCount: finalOutbox.total + remaining.length,
+    pendingSyncCount: finalOutbox.total + stillQueued.length,
     failedSyncCount: finalOutbox.failed + finalOutbox.conflicted,
     syncStatus: hasFailures ? 'sync_failed' : 'sync_success',
   });

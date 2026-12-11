@@ -308,6 +308,12 @@ export async function resolveOfflineOutboxItem(storeId: string, itemId: string) 
   return resolved;
 }
 
+/** Takes an item out of the outbox for good, e.g. a create cancelled by a later delete. */
+export async function removeOfflineOutboxItem(storeId: string, itemId: string) {
+  await deleteOutboxItem(storeId, itemId);
+  emitOutboxChange(storeId, summarize(await readOfflineOutboxRaw(storeId)));
+}
+
 export async function retryOfflineOutboxItem(storeId: string, itemId: string) {
   const items = await readOfflineOutbox(storeId);
   const current = items.find((item) => item.id === itemId);
@@ -360,7 +366,9 @@ export async function processOfflineOutbox(
       continue;
     }
 
-    await setItemStatus(storeId, queued.id, 'syncing');
+    // An earlier handler in this pass may have cancelled it (an offline create whose
+    // delete was replayed first): it must not be sent.
+    if (!(await setItemStatus(storeId, queued.id, 'syncing'))) continue;
     try {
       await handler({ ...queued, sync_status: 'syncing' });
       await deleteOutboxItem(storeId, queued.id);
@@ -377,12 +385,13 @@ export async function processOfflineOutbox(
 async function setItemStatus(storeId: string, itemId: string, status: OfflineSyncStatus) {
   const items = await readOfflineOutbox(storeId);
   const current = items.find((item) => item.id === itemId);
-  if (!current) return;
+  if (!current) return false;
   await putOutboxItem({
     ...current,
     sync_status: status,
     updated_at: nowIso(),
   });
+  return true;
 }
 
 /**

@@ -3,6 +3,10 @@
 // Each entry stays on the device until the server confirms it. A refusal (cashier
 // inactive, validation) moves it to the outbox as a pending cash_register write, so it
 // shows in the sync center instead of disappearing behind a toast.
+//
+// The queue is device-wide and survives logout, so each entry carries the store and the
+// account that recorded it. Only entries of the active store and account are sent; the
+// rest wait on the device until that account opens that store again.
 import { parkOfflineOperation } from '@/lib/offlineQueue';
 import { makeClientUuid } from './cache';
 import { isRetryableSyncError } from './sync';
@@ -15,7 +19,16 @@ export type OfflineOpeningCash = {
   note: string;
   opened_by: string;
   date: string;
+  /** Store and account that recorded it. Entries from older versions have neither. */
+  storeId?: string;
+  userId?: string;
 };
+
+type OpeningCashScope = { storeId: string; userId: string };
+
+function inScope(entry: OfflineOpeningCash, scope: OpeningCashScope) {
+  return entry.storeId === scope.storeId && entry.userId === scope.userId;
+}
 
 function readQueue(): OfflineOpeningCash[] {
   try {
@@ -36,12 +49,17 @@ function writeQueue(entries: OfflineOpeningCash[]) {
 }
 
 /** Keeps the entry on the device. The id makes a repeated send a replay on the server. */
-export function enqueueOfflineOpeningCash(entry: Omit<OfflineOpeningCash, 'id'>) {
-  writeQueue([...readQueue(), { ...entry, id: makeClientUuid() }]);
+export function enqueueOfflineOpeningCash(
+  entry: Omit<OfflineOpeningCash, 'id' | 'storeId' | 'userId'>,
+  scope: OpeningCashScope,
+) {
+  writeQueue([...readQueue(), { ...entry, id: makeClientUuid(), storeId: scope.storeId, userId: scope.userId }]);
 }
 
-export function getOfflineOpeningCash() {
-  return readQueue();
+/** All entries on the device, or only those of one store and account. */
+export function getOfflineOpeningCash(scope?: OpeningCashScope) {
+  const queue = readQueue();
+  return scope ? queue.filter((entry) => inScope(entry, scope)) : queue;
 }
 
 function removeEntry(id: string) {
@@ -49,14 +67,18 @@ function removeEntry(id: string) {
 }
 
 /**
- * Sends each queued entry with `save` (the store's saveCashRegister). An entry leaves this
- * queue only once it is saved, handed to the pending-write queue by `save`, or parked in
- * the outbox after a refusal. Returns the refusal messages, for one toast.
+ * Sends each queued entry of this store and account with `save` (the store's
+ * saveCashRegister). An entry leaves this queue only once it is saved, handed to the
+ * pending-write queue by `save`, or parked in the outbox after a refusal. Entries of
+ * another store or account, and older entries without a store, are left on the device
+ * and never sent under this store. Returns the refusal messages, for one toast.
  */
 export async function flushOfflineOpeningCash(
   storeId: string,
+  userId: string,
   save: (entry: OfflineOpeningCash & { id: string }) => Promise<void>,
 ): Promise<string[]> {
+  const scope = { storeId, userId };
   const refused: string[] = [];
   // Entries saved by older versions have no id: give them one before the first send.
   const queue = readQueue();
@@ -64,7 +86,15 @@ export async function flushOfflineOpeningCash(
     writeQueue(queue.map((entry) => (entry.id ? entry : { ...entry, id: makeClientUuid() })));
   }
   for (const queued of readQueue()) {
-    const entry = { ...queued, id: queued.id as string };
+    if (!inScope(queued, scope)) continue;
+    // Only the cash fields go to the server; the scope stays on the device.
+    const entry = {
+      id: queued.id as string,
+      amount: queued.amount,
+      note: queued.note,
+      opened_by: queued.opened_by,
+      date: queued.date,
+    };
     try {
       await save(entry);
       removeEntry(entry.id);
