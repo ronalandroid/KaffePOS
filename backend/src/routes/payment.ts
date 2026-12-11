@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { getClientIp } from '../lib/clientIp';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   ApiError,
@@ -11,15 +10,11 @@ import {
   log,
   withTransaction,
   activatePaidSubscription,
-  env,
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
   buildSubscriptionQuoteForUser,
-  prepareSubscriptionCheckout,
-  ensureProfile,
-  syncProfileSubscriptionState,
-  getMayarWebhookUrl,
 } from '../core';
+import { runSubscriptionCheckout } from '../lib/subscriptionCheckoutFlow';
 import { PaymentService, paymentCreateSchema } from '../services/PaymentService';
 import { createPaymentProvider, getActivePaymentProviderName } from '../payments/payment-provider.factory';
 import { requirePosQrisEnabled } from '../lib/posQris';
@@ -58,13 +53,6 @@ function ensureSubscriptionPaymentSchema() {
     );
   `).then(() => undefined);
   return subscriptionSchemaReady;
-}
-
-function createSubscriptionOrderId(providerName: string, userId: string, plan: string, billingCycle: string) {
-  const prefix = providerName.toUpperCase();
-  const planCode = plan.replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase() || 'SUB';
-  const cycleCode = billingCycle.replace(/[^a-z0-9]/gi, '').slice(0, 1).toUpperCase() || 'M';
-  return `${prefix}-${planCode}${cycleCode}-${userId.slice(0, 8)}-${Date.now().toString(36)}`;
 }
 
 async function createTransaction(req: Parameters<Parameters<typeof router.post>[1]>[0], res: Parameters<Parameters<typeof router.post>[1]>[1], next: Parameters<Parameters<typeof router.post>[1]>[2]) {
@@ -112,58 +100,16 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
     if (activeProvider === 'disabled') throw new ApiError(503, 'PAYMENT_DISABLED');
     await ensureSubscriptionPaymentSchema();
 
-    const userId = req.authUser!.id;
-    // One transaction per checkout: prepareSubscriptionCheckout locks this user's checkouts, so a
-    // double click or a second tab reuses the open session instead of opening a second one.
-    const outcome = await withTransaction(async (client) => {
-      const existing = await prepareSubscriptionCheckout(client, {
-        userId,
-        plan: payload.plan,
-        billingCycle: payload.billingCycle,
-        amount,
-        voucherCode,
-      });
-      if (existing) return { reused: true as const, row: existing };
-
-      const profile = await ensureProfile(client, req.authUser!);
-      await syncProfileSubscriptionState(client, userId);
-      const storeResult = await client.query(
-        `select id, store_name from public.stores where owner_id = $1 order by created_at asc limit 1`,
-        [userId],
-      );
-      const store = storeResult.rows[0];
-      const orderId = createSubscriptionOrderId(activeProvider, userId, payload.plan, payload.billingCycle);
-      const provider = createPaymentProvider(activeProvider);
-      const dueMinutes = env.MAYAR_PAYMENT_DUE_MINUTES;
-      const callbackUrl = getMayarWebhookUrl();
-      const payment = await provider.createPayment({
-        merchantOrderId: orderId,
-        amount,
-        productDetails: `Langganan ${quote.planName} (${payload.billingCycle})`,
-        customerName: (profile.display_name as string | null) ?? (profile.username as string | null) ?? 'KaffePOS User',
-        customerEmail: (profile.email as string | null) ?? req.authUser!.email ?? null,
-        paymentMethod: payload.paymentMethod,
-        returnUrl: env.MAYAR_REDIRECT_URL ?? `${env.WEB_BASE_URL}/settings?billing=success&provider=${activeProvider}`,
-        itemDetails: [{ name: `Langganan ${quote.planName}`, price: amount, quantity: 1 }],
-        metadata: { kind: 'subscription', plan: payload.plan, billingCycle: payload.billingCycle },
-      });
-      const sessionId = randomUUID();
-      const inserted = await client.query(
-        `
-          insert into public.subscription_payment_sessions (
-            id, user_id, store_id, plan, billing_cycle, amount, currency_code,
-            midtrans_order_id, redirect_url, transaction_status, expires_at, metadata, updated_at,
-            provider, provider_reference, merchant_order_id, payment_url, va_number, qr_string,
-            payment_method, provider_status, internal_status
-          ) values (
-            $1, $2, $3, $4, $5, $6, 'IDR', $7, $8, 'pending', now() + ($9::int || ' minutes')::interval, $10::jsonb, now(),
-            $16, $11, $7, $8, $12, $13, $14, $15, 'pending'
-          )
-          returning id, provider, merchant_order_id, midtrans_order_id, payment_url, redirect_url, internal_status, transaction_status
-        `,
-        [sessionId, userId, store?.id ?? null, payload.plan, payload.billingCycle, amount, orderId, payment.paymentUrl, dueMinutes, JSON.stringify({ env: paymentConfig.environment, paymentMode: paymentConfig.mode, callbackUrl, selectedPaymentMethod: payload.paymentMethod, voucherCode, quote, storeName: store?.store_name ?? null, providerTransactionId: payment.providerTransactionId ?? null, providerRaw: payment.raw }), payment.providerReference, payment.vaNumber, payment.qrString, payment.paymentMethod, payment.providerStatus, activeProvider],
-      );
-      return { reused: false as const, row: inserted.rows[0] };
+    const outcome = await runSubscriptionCheckout({
+      user: req.authUser!,
+      plan: payload.plan,
+      billingCycle: payload.billingCycle,
+      paymentMethod: payload.paymentMethod,
+      amount,
+      voucherCode,
+      quote,
+      providerName: activeProvider,
+      paymentConfig,
     });
 
     if (outcome.reused) {

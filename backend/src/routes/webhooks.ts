@@ -22,6 +22,7 @@ import {
   log,
   serializeError,
   insertNotification,
+  isSupersededCheckoutSession,
   pool,
   isMayarWebhookTokenConfigured,
 } from '../core';
@@ -129,14 +130,22 @@ async function applySubscriptionPaymentResult(result: PaymentStatusResult, event
           orderId: resolvedOrderId,
         }).catch((error) => log('warn', 'affiliate.commission_cancel_failed', { error: serializeError(error), orderId: resolvedOrderId }));
       }
-      await insertNotification(
-        client,
-        session.user_id as string,
-        'Pembayaran subscription gagal',
-        'Pembayaran belum berhasil. Kamu bisa coba lagi kapan saja.',
-        'warning',
-        { paymentRef: resolvedOrderId, status: result.rawStatus },
-      );
+      // A session the user already replaced with a newer checkout was never going to be paid:
+      // its link expiring later is not a failure worth telling them about.
+      if (isSupersededCheckoutSession(session)) {
+        log('info', 'subscription_payment.superseded_terminal_status', {
+          merchantOrderId: resolvedOrderId, status: result.internalStatus,
+        });
+      } else {
+        await insertNotification(
+          client,
+          session.user_id as string,
+          'Pembayaran subscription gagal',
+          'Pembayaran belum berhasil. Kamu bisa coba lagi kapan saja.',
+          'warning',
+          { paymentRef: resolvedOrderId, status: result.rawStatus },
+        );
+      }
     }
     return null;
   });
