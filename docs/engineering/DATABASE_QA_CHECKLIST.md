@@ -22,6 +22,16 @@ This checklist is used to manually verify database schema integrity, constraints
 - [ ] Migration folder exists: `backend/migrations/`
 - [ ] Migrations follow naming convention: `YYYYMMDD_NNNN_description.sql`
 
+### Real-Postgres Integration Tests
+- [ ] Subscription checkout chain settlement passes on a real Postgres: `backend/src/core/billingChain.pg.test.ts`
+  builds a fresh database with `backend/scripts/run-migrations.mjs` and runs the webhook, manual check and checkout SQL.
+  It needs the `embedded-postgres` package, which the repo does not install, so the normal test run skips it. To run it:
+  ```bash
+  mkdir -p /tmp/kaffepos-pg && (cd /tmp/kaffepos-pg && npm init -y && npm install embedded-postgres pg)
+  KAFFEPOS_EMBEDDED_PG_DIR=/tmp/kaffepos-pg npx vitest run --config vitest.backend.config.ts backend/src/core/billingChain.pg.test.ts
+  ```
+  `KAFFEPOS_EMBEDDED_PG_PORT` picks the port (default: one in 55400-55499).
+
 ### Migration Tracking
 - [ ] `schema_migrations` table exists
 - [ ] `schema_migrations` has columns: version, name, checksum, applied_at
