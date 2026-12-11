@@ -15,6 +15,7 @@ import {
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
   buildSubscriptionQuoteForUser,
+  prepareSubscriptionCheckout,
   ensureProfile,
   syncProfileSubscriptionState,
   getMayarWebhookUrl,
@@ -111,25 +112,62 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
     if (activeProvider === 'disabled') throw new ApiError(503, 'PAYMENT_DISABLED');
     await ensureSubscriptionPaymentSchema();
 
-    const existingPending = await pool.query(
-      `
-        select id, provider, merchant_order_id, midtrans_order_id, redirect_url, payment_url, transaction_status, internal_status
-        from public.subscription_payment_sessions
-        where user_id = $1
-          and plan = $2
-          and billing_cycle = $3
-          and amount = $4
-          and coalesce(metadata->>'selectedPaymentMethod', '') = $5
-          and coalesce(metadata->>'voucherCode', '') = $6
-          and coalesce(internal_status, transaction_status) in ('pending', 'unknown')
-          and (expires_at is null or expires_at > now())
-        order by created_at desc
-        limit 1
-      `,
-      [req.authUser!.id, payload.plan, payload.billingCycle, amount, payload.paymentMethod, voucherCode],
-    );
-    const existing = existingPending.rows[0];
-    if (existing) {
+    const userId = req.authUser!.id;
+    // One transaction per checkout: prepareSubscriptionCheckout locks this user's checkouts, so a
+    // double click or a second tab reuses the open session instead of opening a second one.
+    const outcome = await withTransaction(async (client) => {
+      const existing = await prepareSubscriptionCheckout(client, {
+        userId,
+        plan: payload.plan,
+        billingCycle: payload.billingCycle,
+        amount,
+        voucherCode,
+      });
+      if (existing) return { reused: true as const, row: existing };
+
+      const profile = await ensureProfile(client, req.authUser!);
+      await syncProfileSubscriptionState(client, userId);
+      const storeResult = await client.query(
+        `select id, store_name from public.stores where owner_id = $1 order by created_at asc limit 1`,
+        [userId],
+      );
+      const store = storeResult.rows[0];
+      const orderId = createSubscriptionOrderId(activeProvider, userId, payload.plan, payload.billingCycle);
+      const provider = createPaymentProvider(activeProvider);
+      const dueMinutes = env.MAYAR_PAYMENT_DUE_MINUTES;
+      const callbackUrl = getMayarWebhookUrl();
+      const payment = await provider.createPayment({
+        merchantOrderId: orderId,
+        amount,
+        productDetails: `Langganan ${quote.planName} (${payload.billingCycle})`,
+        customerName: (profile.display_name as string | null) ?? (profile.username as string | null) ?? 'KaffePOS User',
+        customerEmail: (profile.email as string | null) ?? req.authUser!.email ?? null,
+        paymentMethod: payload.paymentMethod,
+        returnUrl: env.MAYAR_REDIRECT_URL ?? `${env.WEB_BASE_URL}/settings?billing=success&provider=${activeProvider}`,
+        itemDetails: [{ name: `Langganan ${quote.planName}`, price: amount, quantity: 1 }],
+        metadata: { kind: 'subscription', plan: payload.plan, billingCycle: payload.billingCycle },
+      });
+      const sessionId = randomUUID();
+      const inserted = await client.query(
+        `
+          insert into public.subscription_payment_sessions (
+            id, user_id, store_id, plan, billing_cycle, amount, currency_code,
+            midtrans_order_id, redirect_url, transaction_status, expires_at, metadata, updated_at,
+            provider, provider_reference, merchant_order_id, payment_url, va_number, qr_string,
+            payment_method, provider_status, internal_status
+          ) values (
+            $1, $2, $3, $4, $5, $6, 'IDR', $7, $8, 'pending', now() + ($9::int || ' minutes')::interval, $10::jsonb, now(),
+            $16, $11, $7, $8, $12, $13, $14, $15, 'pending'
+          )
+          returning id, provider, merchant_order_id, midtrans_order_id, payment_url, redirect_url, internal_status, transaction_status
+        `,
+        [sessionId, userId, store?.id ?? null, payload.plan, payload.billingCycle, amount, orderId, payment.paymentUrl, dueMinutes, JSON.stringify({ env: paymentConfig.environment, paymentMode: paymentConfig.mode, callbackUrl, selectedPaymentMethod: payload.paymentMethod, voucherCode, quote, storeName: store?.store_name ?? null, providerTransactionId: payment.providerTransactionId ?? null, providerRaw: payment.raw }), payment.providerReference, payment.vaNumber, payment.qrString, payment.paymentMethod, payment.providerStatus, activeProvider],
+      );
+      return { reused: false as const, row: inserted.rows[0] };
+    });
+
+    if (outcome.reused) {
+      const existing = outcome.row;
       res.status(200).json({
         success: true,
         data: {
@@ -143,48 +181,7 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
       return;
     }
 
-    const profile = await withTransaction(async (client) => {
-      const ensuredProfile = await ensureProfile(client, req.authUser!);
-      await syncProfileSubscriptionState(client, req.authUser!.id);
-      return ensuredProfile;
-    });
-    const storeResult = await pool.query(
-      `select id, store_name from public.stores where owner_id = $1 order by created_at asc limit 1`,
-      [req.authUser!.id],
-    );
-    const store = storeResult.rows[0];
-    const orderId = createSubscriptionOrderId(activeProvider, req.authUser!.id, payload.plan, payload.billingCycle);
-    const provider = createPaymentProvider(activeProvider);
-    const dueMinutes = env.MAYAR_PAYMENT_DUE_MINUTES;
-    const callbackUrl = getMayarWebhookUrl();
-    const payment = await provider.createPayment({
-      merchantOrderId: orderId,
-      amount,
-      productDetails: `Langganan ${quote.planName} (${payload.billingCycle})`,
-      customerName: (profile.display_name as string | null) ?? (profile.username as string | null) ?? 'KaffePOS User',
-      customerEmail: (profile.email as string | null) ?? req.authUser!.email ?? null,
-      paymentMethod: payload.paymentMethod,
-      returnUrl: env.MAYAR_REDIRECT_URL ?? `${env.WEB_BASE_URL}/settings?billing=success&provider=${activeProvider}`,
-      itemDetails: [{ name: `Langganan ${quote.planName}`, price: amount, quantity: 1 }],
-      metadata: { kind: 'subscription', plan: payload.plan, billingCycle: payload.billingCycle },
-    });
-    const sessionId = randomUUID();
-    const inserted = await pool.query(
-      `
-        insert into public.subscription_payment_sessions (
-          id, user_id, store_id, plan, billing_cycle, amount, currency_code,
-          midtrans_order_id, redirect_url, transaction_status, expires_at, metadata, updated_at,
-          provider, provider_reference, merchant_order_id, payment_url, va_number, qr_string,
-          payment_method, provider_status, internal_status
-        ) values (
-          $1, $2, $3, $4, $5, $6, 'IDR', $7, $8, 'pending', now() + ($9::int || ' minutes')::interval, $10::jsonb, now(),
-          $16, $11, $7, $8, $12, $13, $14, $15, 'pending'
-        )
-        returning id, provider, merchant_order_id, midtrans_order_id, payment_url, redirect_url, internal_status, transaction_status
-      `,
-      [sessionId, req.authUser!.id, store?.id ?? null, payload.plan, payload.billingCycle, amount, orderId, payment.paymentUrl, dueMinutes, JSON.stringify({ env: paymentConfig.environment, paymentMode: paymentConfig.mode, callbackUrl, selectedPaymentMethod: payload.paymentMethod, voucherCode, quote, storeName: store?.store_name ?? null, providerTransactionId: payment.providerTransactionId ?? null, providerRaw: payment.raw }), payment.providerReference, payment.vaNumber, payment.qrString, payment.paymentMethod, payment.providerStatus, activeProvider],
-    );
-    const row = inserted.rows[0];
+    const row = outcome.row;
     res.status(201).json({ success: true, data: { paymentId: row.id, provider: row.provider, merchantOrderId: row.merchant_order_id, paymentUrl: row.payment_url ?? row.redirect_url ?? null, status: row.internal_status ?? 'pending' } });
   } catch (error) {
     // 503, not 502: Cloudflare replaces 502/504 origin responses with its own HTML page, so the

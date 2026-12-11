@@ -17,6 +17,7 @@ import { useStore } from '@/hooks/useStore';
 import { useAuth } from '@/contexts/AuthContext';
 import { getInventoryUsageMap } from '@/utils/receipt';
 import { getOnboardingChecklist } from '@/lib/onboarding';
+import { TRIAL_MESSAGE } from '@/lib/subscriptionPlans';
 import type { Tab, Transaction, Expense, InventoryItem, CashRegister, TransactionItem } from '@/types';
 import AIInsightsPage from './AIInsightsPage';
 
@@ -380,7 +381,7 @@ export default function Dashboard() {
                   {subscriptionAccess.daysRemaining} hari full fitur premium tersisa
                 </h2>
                 <p className="mt-1 text-[13px] font-medium leading-relaxed text-slate-600">
-                  Gratis 14 Hari • Full Akses Signature • Otomatis Rp49.000/bulan setelah trial berakhir
+                  {TRIAL_MESSAGE}
                 </p>
                 <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-orange-100">
                   <div

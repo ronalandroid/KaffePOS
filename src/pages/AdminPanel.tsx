@@ -54,13 +54,21 @@ type ProfileRow = {
 const TABS = ['activate', 'subscriptions', 'history'] as const;
 const ADMIN_PLAN_IDS = ACTIVE_SUBSCRIPTION_PLAN_IDS;
 
-async function activateSubscriptionForAdmin(userId: string, plan: string, billingCycle: string, amount: number, note: string) {
+async function activateSubscriptionForAdmin(
+  userId: string,
+  plan: string,
+  billingCycle: string,
+  amount: number,
+  note: string,
+  extendFromCurrentExpiry = false,
+) {
   await activateAdminSubscription({
     userId,
     plan,
     billingCycle,
     paymentAmount: amount,
     paymentNote: note,
+    extendFromCurrentExpiry,
   });
 }
 
@@ -252,6 +260,7 @@ export default function AdminPanel() {
         row.billing_cycle,
         row.payment_amount || getPlanPrice(row.plan, row.billing_cycle),
         'Perpanjangan dari panel admin',
+        true,
       );
       setFeedback({ type: 'success', message: 'Langganan berhasil diperpanjang.' });
       await refreshData();
@@ -330,14 +339,14 @@ export default function AdminPanel() {
                 onClick={() => {
                   setFeedback({
                     type: 'success',
-                    message: 'Sandbox siap. Buka POS, buat order kecil, pilih QRIS, lalu selesaikan via Mayar sandbox.',
+                    message: 'QRIS di kasir tidak aktif saat peluncuran. Uji Mayar sandbox lewat pembayaran langganan: buka Pengaturan, bagian Billing dan Langganan, pilih paket, lalu bayar di halaman Mayar sandbox.',
                   });
-                  window.open('/?tab=pos&paymentSandbox=1', '_blank', 'noopener,noreferrer');
+                  window.open('/', '_blank', 'noopener,noreferrer');
                 }}
                 className="inline-flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50 px-4 py-2 text-sm font-black text-orange-600"
               >
                 <CreditCard size={16} />
-                Test Payment Sandbox
+                Uji pembayaran langganan
               </button>
             )}
           </div>

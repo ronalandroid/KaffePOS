@@ -11,6 +11,7 @@ import {
   formatDateId,
   formatRupiah,
   getPlanDefinition,
+  TRIAL_MESSAGE,
 } from '@/lib/subscriptionPlans';
 import { buildSubscriptionAccess, type SubscriptionAccess } from '@/lib/subscriptionAccess';
 import { isAdminEmail } from '@/lib/admin';
@@ -75,6 +76,7 @@ function getPaymentStatusLabel(status: string | null | undefined) {
   if (normalized === 'pending' || normalized === 'capture') return 'Menunggu pembayaran';
   if (normalized === 'expire') return 'Kedaluwarsa';
   if (normalized === 'deny' || normalized === 'cancel' || normalized === 'failure') return 'Gagal';
+  if (normalized === 'cancelled') return 'Dibatalkan';
   return status || '-';
 }
 
@@ -265,7 +267,7 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
               {activePlan.name}
             </h3>
             <p className="mt-2 max-w-md text-sm font-medium text-slate-600 leading-relaxed">
-              {isTrial ? 'Gratis 14 Hari • Full Akses Signature • Otomatis Rp49.000/bulan setelah trial berakhir' : activePlan.description}
+              {isTrial ? TRIAL_MESSAGE : activePlan.description}
             </p>
           </div>
 
