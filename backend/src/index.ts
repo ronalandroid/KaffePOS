@@ -309,7 +309,7 @@ app.use(errorHandler);
 
 async function verifyDependenciesOnStartup() {
   const startedAt = Date.now();
-  await bootstrapAllSchemas();
+  const schemaBootstrap = await bootstrapAllSchemas();
   await pool.query('select 1');
   await withTransaction(async (client: PoolClient) => {
     await ensureDemoAccountsSeeded(client);
@@ -317,6 +317,7 @@ async function verifyDependenciesOnStartup() {
     log('warn', 'startup.demo_accounts_seed_skipped', { error: serializeError(err) });
   });
   log('info', 'startup.dependencies_ready', {
+    schemaBootstrap: schemaBootstrap.skipped ? 'skipped' : 'applied',
     database: {
       ok: true,
       latencyMs: Date.now() - startedAt,
