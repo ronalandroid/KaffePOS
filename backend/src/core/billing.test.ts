@@ -47,6 +47,21 @@ class BillingClientStub {
       };
     }
 
+    if (normalizedSql.includes('and plan = $2') && normalizedSql.includes('order by expires_at desc')) {
+      return {
+        rows: this.subscriptions
+          .filter((row) =>
+            row.user_id === params[0] &&
+            row.status === 'active' &&
+            row.plan === params[1] &&
+            !['free', 'lifetime'].includes(String(row.billing_cycle)) &&
+            row.expires_at != null &&
+            new Date(String(row.expires_at)).getTime() > Date.now())
+          .sort((a, b) => new Date(String(b.expires_at)).getTime() - new Date(String(a.expires_at)).getTime())
+          .slice(0, 1),
+      };
+    }
+
     if (normalizedSql.includes('from public.stores')) {
       return { rows: [this.store] };
     }
@@ -201,5 +216,81 @@ describe('activatePaidSubscription idempotency', () => {
     expect(client.subscriptions[0].billing_cycle).toBe('lifetime');
     // Null expiry = permanent access: isSubscriptionExpired treats it as never expiring.
     expect(client.subscriptions[0].expires_at).toBeNull();
+  });
+});
+
+describe('activatePaidSubscription renewal', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  function seedActive(client: BillingClientStub, row: Partial<Record<string, unknown>>) {
+    client.subscriptions.push({
+      id: 'subscription-existing',
+      user_id: 'user-1',
+      plan: 'signature',
+      billing_cycle: 'yearly',
+      status: 'active',
+      payment_ref: 'OLD-REF',
+      ...row,
+    });
+  }
+
+  it('adds the new period after the current expiry when the same plan is renewed early', async () => {
+    const client = new BillingClientStub();
+    const currentExpiry = new Date(Date.now() + 6 * DAY);
+    seedActive(client, { expires_at: currentExpiry.toISOString() });
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({
+      plan: 'signature',
+      billingCycle: 'yearly',
+      paymentAmount: 1199000,
+      paymentRef: 'RENEW-SIGNATURE-YEARLY',
+    }));
+
+    const renewed = client.subscriptions.find((row) => row.payment_ref === 'RENEW-SIGNATURE-YEARLY');
+    const expected = new Date(currentExpiry);
+    expected.setDate(expected.getDate() + 365);
+    expect(renewed?.expires_at).toBe(expected.toISOString());
+    expect(client.subscriptions.find((row) => row.id === 'subscription-existing')?.status).toBe('cancelled');
+  });
+
+  it('gives a second paid session for the same plan its own full period', async () => {
+    const client = new BillingClientStub();
+    client.sessions.set('session-2', { id: 'session-2', user_id: 'user-1', subscription_id: null });
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'QRIS-1' }));
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'VA-1', sessionId: 'session-2' }));
+
+    const first = client.subscriptions.find((row) => row.payment_ref === 'QRIS-1');
+    const second = client.subscriptions.find((row) => row.payment_ref === 'VA-1');
+    const gap = new Date(String(second?.expires_at)).getTime() - new Date(String(first?.expires_at)).getTime();
+    expect(Math.round(gap / DAY)).toBe(30);
+  });
+
+  it('starts from now when the current subscription is a different plan', async () => {
+    const client = new BillingClientStub();
+    seedActive(client, { plan: 'kopi_susu', billing_cycle: 'monthly', expires_at: new Date(Date.now() + 20 * DAY).toISOString() });
+
+    const before = Date.now();
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({
+      plan: 'signature',
+      billingCycle: 'monthly',
+      paymentRef: 'UPGRADE-SIGNATURE',
+    }));
+
+    const upgraded = client.subscriptions.find((row) => row.payment_ref === 'UPGRADE-SIGNATURE');
+    const days = (new Date(String(upgraded?.expires_at)).getTime() - before) / DAY;
+    expect(Math.round(days)).toBe(30);
+  });
+
+  it('does not extend from an expired subscription', async () => {
+    const client = new BillingClientStub();
+    seedActive(client, { plan: 'kopi_susu', billing_cycle: 'monthly', expires_at: new Date(Date.now() - 2 * DAY).toISOString() });
+
+    const before = Date.now();
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'AFTER-EXPIRY' }));
+
+    const renewed = client.subscriptions.find((row) => row.payment_ref === 'AFTER-EXPIRY');
+    const days = (new Date(String(renewed?.expires_at)).getTime() - before) / DAY;
+    expect(Math.round(days)).toBe(30);
   });
 });

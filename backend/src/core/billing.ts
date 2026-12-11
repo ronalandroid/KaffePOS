@@ -117,10 +117,13 @@ export const subscriptionPaymentRequestSchema = z.object({
 export const SECANGKIR_TRIAL_DAYS = 14;
 export const SECANGKIR_TRIAL_GRACE_DAYS = 3;
 
-export function calculateExpiryDate(billingCycle: 'free' | 'lifetime' | 'monthly' | 'quarterly' | 'semiannual' | 'yearly') {
+export function calculateExpiryDate(
+  billingCycle: 'free' | 'lifetime' | 'monthly' | 'quarterly' | 'semiannual' | 'yearly',
+  from: Date = new Date(),
+) {
   // 'lifetime' is the beli-putus (one-time purchase) cycle: no expiry, permanent access.
   if (billingCycle === 'free' || billingCycle === 'lifetime') return null;
-  const expiresAt = new Date();
+  const expiresAt = new Date(from);
   const days = billingCycle === 'monthly' ? 30 : billingCycle === 'quarterly' ? 90 : billingCycle === 'semiannual' ? 180 : 365;
   expiresAt.setDate(expiresAt.getDate() + days);
   return expiresAt;
@@ -152,7 +155,7 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
   sessionId?: string | null;
 }) {
   const nowIso = payload.paidAt ?? new Date().toISOString();
-  const expiresAt = calculateExpiryDate(payload.billingCycle)?.toISOString() ?? null;
+  let expiresAt = calculateExpiryDate(payload.billingCycle)?.toISOString() ?? null;
 
   const profileResult = await client.query(
     `
@@ -237,6 +240,30 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
   let subscription = sessionSubscriptionResult.rows[0] ?? existingSubscription.rows[0];
 
   if (!subscription) {
+    // Renewing the same plan early (or paying a second session for it) must not throw away the
+    // days already paid for: the new period starts when the current one ends. Plan changes still
+    // start from now until proration is decided.
+    const currentSamePlan = await client.query(
+      `
+        select id, expires_at
+        from public.subscriptions
+        where user_id = $1
+          and status = 'active'
+          and plan = $2
+          and billing_cycle not in ('free', 'lifetime')
+          and expires_at > now()
+        order by expires_at desc
+        limit 1
+        for update
+      `,
+      [payload.userId, payload.plan],
+    );
+    const currentExpiry = currentSamePlan.rows[0]?.expires_at;
+    if (currentExpiry && expiresAt) {
+      const extendFrom = new Date(Math.max(Date.now(), new Date(String(currentExpiry)).getTime()));
+      expiresAt = calculateExpiryDate(payload.billingCycle, extendFrom)?.toISOString() ?? expiresAt;
+    }
+
     await client.query(
       `
         update public.subscriptions
