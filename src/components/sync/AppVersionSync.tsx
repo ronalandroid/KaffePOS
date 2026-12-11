@@ -40,6 +40,15 @@ export default function AppVersionSync({ ready, storeId, userId, onSync, showToa
         const { response, platform } = await checkRemoteAppVersion();
         if (cancelled) return;
 
+        // Show the hard-update banner before any further await: a dependency change while
+        // logging would cancel this run, and the next run skips the already-checked key.
+        if (response.hardUpdateRequired) {
+          setBanner({
+            kind: 'hard',
+            message: 'Versi aplikasi ini perlu diperbarui agar data tetap aman.',
+          });
+        }
+
         await logSafeUpdateEvent({
           storeId,
           eventName: 'version_checked',
@@ -52,12 +61,6 @@ export default function AppVersionSync({ ready, storeId, userId, onSync, showToa
         const shouldSync = serverVersionChanged || response.sync.postUpdateSyncRecommended;
 
         if (response.hardUpdateRequired) {
-          if (!cancelled) {
-            setBanner({
-              kind: 'hard',
-              message: 'Versi aplikasi ini perlu diperbarui agar data tetap aman.',
-            });
-          }
           await logSafeUpdateEvent({
             storeId,
             eventName: 'update_detected',
