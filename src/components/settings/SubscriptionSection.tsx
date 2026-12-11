@@ -76,6 +76,7 @@ function getPaymentStatusLabel(status: string | null | undefined) {
   if (normalized === 'pending' || normalized === 'capture') return 'Menunggu pembayaran';
   if (normalized === 'expire') return 'Kedaluwarsa';
   if (normalized === 'deny' || normalized === 'cancel' || normalized === 'failure') return 'Gagal';
+  if (normalized === 'cancelled') return 'Dibatalkan';
   return status || '-';
 }
 
