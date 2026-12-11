@@ -380,6 +380,8 @@ export async function printReceiptBrowser(data: PrintData): Promise<void> {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  // Store settings come from the API; never let them inject markup into the print window.
+  const logoPosition = data.logoPosition === 'left' || data.logoPosition === 'right' ? data.logoPosition : 'center';
   const itemHtml = data.transaction.items.map((item) => `
     <div class="item">
       <div class="item-name">${esc(item.name)}</div>
@@ -419,7 +421,7 @@ export async function printReceiptBrowser(data: PrintData): Promise<void> {
     </head>
     <body>
       <div class="receipt">
-        ${data.showLogoOnReceipt !== false && data.logoUrl ? `<div class="logo ${data.logoPosition || 'center'}"><img src="${data.logoUrl}" alt="logo" /></div>` : ''}
+        ${data.showLogoOnReceipt !== false && data.logoUrl ? `<div class="logo ${logoPosition}"><img src="${esc(data.logoUrl)}" alt="logo" /></div>` : ''}
         <div class="center title">${esc(data.storeName)}</div>
         ${data.tagline ? `<div class="center muted">${esc(data.tagline)}</div>` : ''}
         ${data.address ? `<div class="center muted">${esc(data.address)}</div>` : ''}

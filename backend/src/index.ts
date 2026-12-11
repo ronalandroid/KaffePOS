@@ -62,6 +62,7 @@ import {
 } from './middleware/apm';
 import { microserviceGatewayMiddleware } from './architecture/serviceRegistry';
 import { errorHandler } from './core/errorHandler';
+import { assertDemoWriteAllowed } from './lib/demoReadOnly';
 
 type AuthenticatedUser = {
   id: string;
@@ -218,6 +219,7 @@ async function authenticate(req: Request, _res: Response, next: NextFunction) {
       tokenHash,
       expiresAt: session.expires_at as string,
     };
+    assertDemoWriteAllowed(req);
 
     void pool.query(
       `

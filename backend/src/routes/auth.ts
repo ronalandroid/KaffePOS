@@ -640,7 +640,8 @@ router.post('/api/auth/password/forgot', authEmailRateLimiter, async (req, res, 
       );
 
       const credential = credentialResult.rows[0];
-      if (!credential) {
+      // The shared demo accounts are view-only: never issue reset links or emails for them.
+      if (!credential || isDemoAccountEmail(email)) {
         return null;
       }
 
