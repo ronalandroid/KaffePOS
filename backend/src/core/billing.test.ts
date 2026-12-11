@@ -18,6 +18,8 @@ class BillingClientStub {
   readonly notifications: Record<string, unknown>[] = [];
   readonly redemptions: Record<string, unknown>[] = [];
   cancelledActiveSubscriptions = 0;
+  /** Simulates a database where migration 20261212_0202 (voucher redemptions) was never applied. */
+  redemptionsTableMissing = false;
 
   constructor() {
     this.sessions.set('session-1', {
@@ -66,6 +68,14 @@ class BillingClientStub {
     if (normalizedSql.includes('pg_advisory_xact_lock')) {
       this.activationLocks.push(params[0]);
       return { rows: [] };
+    }
+
+    if (/^(savepoint|release savepoint|rollback to savepoint) /.test(normalizedSql)) {
+      return { rows: [] };
+    }
+
+    if (this.redemptionsTableMissing && normalizedSql.includes('subscription_voucher_redemptions')) {
+      throw new Error('relation "public.subscription_voucher_redemptions" does not exist');
     }
 
     if (normalizedSql.includes('from public.profiles') && normalizedSql.includes('where id = $1')) {
@@ -467,6 +477,35 @@ describe('voucher redemption at settlement', () => {
 
     // The first payment (no voucher) was paid, so NGOPIHEMAT is no longer eligible; the replay adds nothing.
     expect(client.redemptions).toEqual([expect.objectContaining({ payment_session_id: 'session-v1', status: 'ineligible' })]);
+  });
+
+  it('still activates a paid voucher session when the redemption bookkeeping fails', async () => {
+    const client = new BillingClientStub();
+    client.redemptionsTableMissing = true;
+    voucherSession(client, 'session-v1', 'NGOPIHEMAT');
+
+    const result = await activatePaidSubscription(client as unknown as PoolClient, createPayload({
+      sessionId: 'session-v1', paymentRef: 'NGOPI-1', paymentAmount: 39000,
+    }));
+
+    expect(result.subscription).toBeTruthy();
+    expect(client.paymentHistory).toHaveLength(1);
+    expect(client.sessions.get('session-v1')?.subscription_id).toBeTruthy();
+    const savepointAt = client.queryLog.indexOf('savepoint subscription_voucher_redemption');
+    const rollbackAt = client.queryLog.indexOf('rollback to savepoint subscription_voucher_redemption');
+    expect(savepointAt).toBeGreaterThanOrEqual(0);
+    expect(rollbackAt).toBeGreaterThan(savepointAt);
+    expect(client.queryLog).not.toContain('release savepoint subscription_voucher_redemption');
+  });
+
+  it('releases the voucher savepoint when the redemption is recorded', async () => {
+    const client = new BillingClientStub();
+    voucherSession(client, 'session-v1', 'NGOPIHEMAT');
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ sessionId: 'session-v1', paymentRef: 'NGOPI-1' }));
+
+    expect(client.queryLog).toContain('release savepoint subscription_voucher_redemption');
+    expect(client.queryLog).not.toContain('rollback to savepoint subscription_voucher_redemption');
   });
 
   it('records a reusable voucher such as SIGNATURE10 as redeemed even on a renewal', async () => {

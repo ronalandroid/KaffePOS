@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { prepareSubscriptionCheckout } from './billing';
+import {
+  isCreatingCheckoutSession,
+  isSupersededCheckoutSession,
+  prepareSubscriptionCheckout,
+  relabelReusedCheckoutMethod,
+} from './billing';
 
 type Row = Record<string, unknown>;
 
@@ -29,7 +34,7 @@ class CheckoutDbStub {
   private isOpen(row: Row) {
     const status = String(row.internal_status ?? row.transaction_status);
     return row.subscription_id == null
-      && ['pending', 'unknown'].includes(status)
+      && ['pending', 'unknown', 'creating'].includes(status)
       && (row.expires_at == null || new Date(String(row.expires_at)).getTime() > Date.now());
   }
 
@@ -47,6 +52,15 @@ class CheckoutDbStub {
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
         .map((row) => ({ ...row, voucher_code: this.voucherOf(row) }));
       return { rows };
+    }
+    if (q.startsWith('update public.subscription_payment_sessions set payment_method = $2')) {
+      const row = this.sessions.find((entry) => entry.id === params[0]);
+      if (!row) return { rows: [] };
+      row.payment_method = params[1];
+      row.va_number = null;
+      row.qr_string = null;
+      row.metadata = { ...(row.metadata as Row), selectedPaymentMethod: params[2] };
+      return { rows: [{ ...row }] };
     }
     if (q.startsWith('update public.subscription_payment_sessions')) {
       const ids = params[0] as string[];
@@ -142,5 +156,60 @@ describe('prepareSubscriptionCheckout', () => {
     const result = await prepareSubscriptionCheckout(db, { ...base, plan: 'signature', amount: 116100, voucherCode: 'SIGNATURE10' });
     expect(result).toBeNull();
     expect(db.queries.some((q) => q.includes('subscription_voucher_redemptions'))).toBe(false);
+  });
+
+  it('returns a session still being created so the caller can refuse a duplicate gateway call', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'creating', internal_status: 'creating', transaction_status: 'creating' });
+
+    const result = await prepareSubscriptionCheckout(db, base);
+
+    expect(result?.id).toBe('creating');
+    expect(isCreatingCheckoutSession(result)).toBe(true);
+  });
+
+  it('ignores a creating session whose lease ran out', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'stale', internal_status: 'creating', transaction_status: 'creating', expires_at: new Date(Date.now() - 1000).toISOString() });
+
+    expect(await prepareSubscriptionCheckout(db, base)).toBeNull();
+  });
+
+  it('counts a NGOPIHEMAT session still being created as open', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'creating-sig', plan: 'signature', amount: 119000, internal_status: 'creating', transaction_status: 'creating', metadata: { voucherCode: 'NGOPIHEMAT' } });
+
+    await expect(prepareSubscriptionCheckout(db, { ...base, amount: 39000, voucherCode: 'NGOPIHEMAT' })).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe('relabelReusedCheckoutMethod', () => {
+  it('stores the newly picked method and drops the old VA number and QR string', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'bca', payment_method: 'bca_va', va_number: '8800123', qr_string: null, metadata: { voucherCode: '', selectedPaymentMethod: 'bca_va' } });
+
+    const row = await relabelReusedCheckoutMethod(db, { ...db.sessions[0] }, { paymentMethod: 'qris', paymentMethodLabel: 'qris' });
+
+    expect(row).toMatchObject({ id: 'bca', payment_method: 'qris', va_number: null, qr_string: null });
+    expect((db.sessions[0].metadata as Row).selectedPaymentMethod).toBe('qris');
+  });
+
+  it('leaves the session alone when the method did not change', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'qris', payment_method: 'qris' });
+
+    const row = await relabelReusedCheckoutMethod(db, { ...db.sessions[0] }, { paymentMethod: 'qris', paymentMethodLabel: 'qris' });
+
+    expect(row.id).toBe('qris');
+    expect(db.queries).toHaveLength(0);
+  });
+});
+
+describe('isSupersededCheckoutSession', () => {
+  it('recognises a superseded session even after a later status overwrote transaction_status', () => {
+    expect(isSupersededCheckoutSession({ transaction_status: 'superseded' })).toBe(true);
+    expect(isSupersededCheckoutSession({ transaction_status: 'expired', metadata: { supersededAt: '2026-12-01T00:00:00Z' } })).toBe(true);
+    expect(isSupersededCheckoutSession({ transaction_status: 'expired', metadata: {} })).toBe(false);
+    expect(isSupersededCheckoutSession(null)).toBe(false);
   });
 });

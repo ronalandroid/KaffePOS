@@ -3,7 +3,7 @@
  * Extracted from monolith index.ts.
  */
 import { env } from './env';
-import { ApiError, log } from './errors';
+import { ApiError, log, serializeError } from './errors';
 import type { PoolClient } from './db';
 import { syncProfileSubscriptionState, insertNotification } from './helpers';
 
@@ -190,11 +190,60 @@ export const SUBSCRIPTION_SESSION_COLUMNS = `
 `;
 
 /**
+ * How long a 'creating' checkout row (reserved before the gateway call, see
+ * lib/subscriptionCheckoutFlow.ts) counts as open. Longer than the slowest Mayar create (up to three
+ * requests of 15 s each); after it the row stops blocking a new checkout.
+ */
+export const SUBSCRIPTION_CHECKOUT_CREATING_LEASE_MINUTES = 2;
+
+/**
+ * True for a checkout session replaced by a newer one (prepareSubscriptionCheckout). A later
+ * terminal status overwrites transaction_status, so metadata.supersededAt is checked too.
+ */
+export function isSupersededCheckoutSession(row: Record<string, unknown> | null | undefined) {
+  const metadata = (row?.metadata ?? {}) as Record<string, unknown>;
+  return row?.transaction_status === 'superseded' || Boolean(metadata.supersededAt);
+}
+
+export function isCreatingCheckoutSession(row: Record<string, unknown> | null | undefined) {
+  return row?.internal_status === 'creating';
+}
+
+/**
+ * A reused session keeps its Mayar link, and the Mayar page lets the payer pick any method. When
+ * the payer now asks for a different method, store that as the session's method and drop the VA
+ * number or QR string issued for the old method, so the app never shows the old method's details.
+ */
+export async function relabelReusedCheckoutMethod(
+  client: Pick<PoolClient, 'query'>,
+  session: Record<string, unknown>,
+  input: { paymentMethod: string; paymentMethodLabel: string },
+): Promise<Record<string, unknown>> {
+  if (String(session.payment_method ?? '') === input.paymentMethodLabel) return session;
+  const result = await client.query(
+    `
+      update public.subscription_payment_sessions
+      set
+        payment_method = $2,
+        va_number = null,
+        qr_string = null,
+        metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('selectedPaymentMethod', $3::text),
+        updated_at = now()
+      where id = $1
+      returning ${SUBSCRIPTION_SESSION_COLUMNS}
+    `,
+    [session.id, input.paymentMethodLabel, input.paymentMethod],
+  );
+  return result.rows[0] ?? session;
+}
+
+/**
  * Run inside the checkout transaction, before creating a new payment with the gateway.
  *
  * One open checkout per user, plan and billing cycle: an unexpired pending session with the same
- * amount and voucher is returned for reuse (the Mayar link lets the buyer pick any method, so the
- * chosen method does not matter). Older pending sessions for that plan and cycle with a different
+ * amount and voucher is returned for reuse (the Mayar link lets the buyer pick any method; the
+ * caller relabels the method with relabelReusedCheckoutMethod). The returned row may still be
+ * 'creating' while another request waits for the gateway. Older pending sessions for that plan and cycle with a different
  * amount or voucher are marked superseded so the app shows only the new one. A once-per-user
  * voucher (NGOPIHEMAT) is refused while another session using it is still open, or once it has
  * been redeemed or paid.
@@ -217,7 +266,7 @@ export async function prepareSubscriptionCheckout(
         and plan = $2
         and billing_cycle = $3
         and subscription_id is null
-        and coalesce(internal_status, transaction_status) in ('pending', 'unknown')
+        and coalesce(internal_status, transaction_status) in ('pending', 'unknown', 'creating')
         and (expires_at is null or expires_at > now())
       order by created_at desc
     `,
@@ -277,7 +326,7 @@ export async function prepareSubscriptionCheckout(
         where user_id = $1
           and coalesce(metadata->>'voucherCode', '') = $2
           and subscription_id is null
-          and coalesce(internal_status, transaction_status) in ('pending', 'unknown')
+          and coalesce(internal_status, transaction_status) in ('pending', 'unknown', 'creating')
           and (expires_at is null or expires_at > now())
         limit 1
       `,
@@ -476,11 +525,26 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
   let subscription = sessionSubscriptionResult.rows[0] ?? existingSubscription.rows[0];
 
   if (!subscription && payload.sessionId) {
-    await recordSessionVoucherRedemption(client, {
-      userId: payload.userId,
-      sessionId: payload.sessionId,
-      paymentRef: payload.paymentRef,
-    });
+    // Voucher bookkeeping must never block a paid activation: the money was received. A savepoint
+    // keeps a failure here (for example the redemptions table missing on an older database) from
+    // aborting the surrounding transaction.
+    await client.query('savepoint subscription_voucher_redemption');
+    try {
+      await recordSessionVoucherRedemption(client, {
+        userId: payload.userId,
+        sessionId: payload.sessionId,
+        paymentRef: payload.paymentRef,
+      });
+      await client.query('release savepoint subscription_voucher_redemption');
+    } catch (error) {
+      await client.query('rollback to savepoint subscription_voucher_redemption');
+      log('error', 'subscription_voucher.redemption_record_failed', {
+        userId: payload.userId,
+        sessionId: payload.sessionId,
+        paymentRef: payload.paymentRef,
+        error: serializeError(error),
+      });
+    }
   }
 
   if (!subscription) {
