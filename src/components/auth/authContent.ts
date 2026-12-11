@@ -30,7 +30,7 @@ export const brandHighlights = [
 export const authPreviewCards = [
   {
     title: 'Dashboard live',
-    label: 'Web & APK',
+    label: 'Browser',
     copy: 'Pantau penjualan dan laporan dari semua device.',
     icon: MonitorSmartphone,
     supportIcon: BarChart3,

@@ -760,10 +760,14 @@ export default function LandingPage() {
             <div className="flex flex-col gap-3">
               <button
                 type="button"
-                onClick={() => navigate('/register')}
+                onClick={() => {
+                  // A logged-in owner already has an account: send them to their dashboard, not to sign-up.
+                  closeDownloadWarning();
+                  navigate(isAuthenticated ? '/' : '/register');
+                }}
                 className="w-full rounded-2xl bg-[#FF6A00] py-4 text-sm font-extrabold text-white shadow-premium transition-colors hover:bg-[#FF8A1C]"
               >
-                Mulai Trial 14 Hari
+                {isAuthenticated ? 'Buka Dashboard' : 'Mulai Trial 14 Hari'}
               </button>
               <button
                 type="button"

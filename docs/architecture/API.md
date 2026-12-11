@@ -362,7 +362,51 @@ Backend startup keeps route registration modular: `backend/src/index.ts` mounts 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
 | `/health` | GET | No | Backend health check |
-| `/metrics` | GET | No | Backend metrics snapshot / Prometheus-compatible metrics |
+| `/health/db` | GET | No | Database reachability (`ok`, `latencyMs`; never the database error) |
+| `/metrics` | GET | Admin + MFA | Backend metrics snapshot / Prometheus-compatible metrics |
+| `/health/services` | GET | Admin + MFA | Per-service health of the bounded contexts |
+| `/api/architecture/topology` | GET | Admin + MFA | Service topology snapshot |
+
+`/metrics` exposes traffic volume and route names, so it is no longer public
+(`backend/src/routes/metrics.ts`: `authenticate` then `requireAdmin`). A request needs:
+
+1. `Authorization: Bearer <session token>` from `POST /api/auth/login` of an account whose email
+   is in `ADMIN_EMAILS` (cashier accounts are never admin).
+2. Admin MFA enrolled for that account, and the code verified for this session with
+   `POST /api/admin/mfa/verify`. One verification unlocks admin routes for 12 hours
+   (`ADMIN_MFA_SESSION_MAX_AGE_MS`).
+
+Without a token the answer is `401`; a non-admin, an admin without MFA or a session whose MFA
+check is older than 12 hours gets `403`. Every successful call is written to the audit log.
+
+Manual check:
+
+```bash
+# Prometheus text format
+curl -H "Authorization: Bearer $KAFFE_ADMIN_TOKEN" https://<api-host>/metrics
+# JSON snapshot
+curl -H "Authorization: Bearer $KAFFE_ADMIN_TOKEN" -H "Accept: application/json" https://<api-host>/metrics
+```
+
+Prometheus scraping: put the token in a file readable only by Prometheus and reference it from
+the scrape job (never commit the token):
+
+```yaml
+- job_name: kaffepos-backend
+  metrics_path: /metrics
+  scheme: https
+  authorization:
+    type: Bearer
+    credentials_file: /etc/prometheus/kaffepos-admin-token
+  static_configs:
+    - targets: ['<api-host>']
+```
+
+Limitation: the token is a normal admin session, so the scrape starts failing with `403` once the
+MFA verification is older than 12 hours (and with `401` when the session expires after
+`SESSION_TTL_DAYS`). There is no dedicated long-lived scrape credential yet; until one exists,
+continuous scraping needs the token refreshed, and `monitoring/prometheus.yml` (which has no
+`authorization` block) only works against a local backend where you supply a fresh token.
 
 ### 8.1 Authentication
 

@@ -104,14 +104,6 @@ installDatabaseApm(pool);
 startApmMonitoring();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({
-  limit: '1mb',
-  // Preserve the raw payload for payment webhooks (kept for auditing/debugging).
-  verify: (req, _res, buf) => {
-    (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-  },
-}));
-app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 app.use(compression);
 app.use(requestContextMiddleware());
 app.use(microserviceGatewayMiddleware());
@@ -130,6 +122,18 @@ app.use(
     credentials: true,
   }),
 );
+
+// Body parsers run after cors() on purpose: a 400 (bad JSON) or 413 (body over 1mb) from the
+// parser must still carry Access-Control-Allow-Origin, otherwise the browser hides the real
+// status and the app only sees "Failed to fetch".
+app.use(express.json({
+  limit: '1mb',
+  // Preserve the raw payload for payment webhooks (kept for auditing/debugging).
+  verify: (req, _res, buf) => {
+    (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+  },
+}));
+app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
 type RateLimitEntry = {
   count: number;

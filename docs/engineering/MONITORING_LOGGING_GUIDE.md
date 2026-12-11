@@ -5,7 +5,7 @@ Date: 2026-05-24
 ## Signals
 
 - `/health`: liveness/readiness signal for backend.
-- `/metrics`: operational metrics snapshot / Prometheus-compatible output.
+- `/metrics`: operational metrics snapshot / Prometheus-compatible output. Admin session with verified admin MFA only (see `docs/architecture/API.md` section 8.0).
 - request ID: correlate frontend, backend, database, webhook, and payment logs.
 - Sentry/error tracking: capture backend and frontend exceptions when configured.
 

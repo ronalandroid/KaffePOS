@@ -55,6 +55,10 @@ Payment webhook failures are tracked in `backend/src/routes/webhooks.ts` via `al
 
 Returns current metrics in Prometheus format (text/plain) or JSON (application/json).
 
+Requires an admin session with verified admin MFA (`Authorization: Bearer <token>`); anonymous
+requests get `401`. See `docs/architecture/API.md` section 8.0 for the full rules and the
+Prometheus `authorization` block.
+
 Example metrics:
 - `api_requests_total` - Total API requests
 - `api_responses_total` - Responses by status code
@@ -65,8 +69,8 @@ Example metrics:
 
 Access via:
 ```bash
-curl http://localhost:8787/metrics
-curl -H "Accept: application/json" http://localhost:8787/metrics
+curl -H "Authorization: Bearer $KAFFE_ADMIN_TOKEN" http://localhost:8787/metrics
+curl -H "Authorization: Bearer $KAFFE_ADMIN_TOKEN" -H "Accept: application/json" http://localhost:8787/metrics
 ```
 
 ## Alerting
@@ -292,7 +296,8 @@ installDatabaseApm(pool);
 startApmMonitoring();
 ```
 
-Verify `/metrics` endpoint is accessible.
+Verify `/metrics` answers `200` with an admin token. A `401` means the token is missing or
+expired; a `403` means the account is not an admin or its MFA check is older than 12 hours.
 
 ### Alerts not sending
 

@@ -14,7 +14,7 @@ export function AuthPreviewStage() {
             Preview operasional yang selalu tersambung
           </h2>
           <p className="mt-1.5 text-[12px] font-medium leading-5 text-slate-500">
-            UI web, mobile web, dan APK dibuat senada supaya tim tetap familiar di perangkat apa pun.
+            Tampilan di laptop, tablet, dan HP dibuat senada lewat browser, jadi tim tetap familiar di perangkat apa pun.
           </p>
         </div>
         <div className="hidden shrink-0 rounded-2xl border border-orange-100 bg-white/80 px-3 py-2 text-right shadow-sm xl:block">

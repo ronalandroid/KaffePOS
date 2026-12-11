@@ -14,7 +14,7 @@ const STEPS = [
   'Klik Langganan Online jika pembayaran otomatis sudah aktif',
   'Jika pembayaran online belum aktif, hubungi admin untuk aktivasi manual',
   'Admin akan mengonfirmasi nominal dan instruksi pembayaran',
-  'Status langganan tetap sinkron ke Web dan APK setelah aktivasi',
+  'Setelah aktif, paket berlaku di semua perangkat yang masuk dengan akun yang sama',
 ];
 
 export default function PlanConfirmation() {
