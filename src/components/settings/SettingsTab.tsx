@@ -31,6 +31,7 @@ import StoreProfilePanel from './StoreProfilePanel';
 import ReceiptSettingsPanel from './ReceiptSettingsPanel';
 import PrinterPanel from './PrinterPanel';
 import CashierPanel from './CashierPanel';
+import { isSavableLogoBase64, isSavableLogoUrl } from '@/lib/storeLogoUrl';
 import LicensePanel from './LicensePanel';
 import {
   createReceiptPrintData,
@@ -130,6 +131,10 @@ export default function SettingsTab({ toast, isPro, profile, subscriptionAccess 
       const payload: Record<string, unknown> = {};
       SAFE_COLS.forEach(k => { const key = k as keyof ReceiptSettings; if (data[key] !== undefined) payload[k] = data[key]; });
       if (typeof payload.logo_base64 === 'string' && payload.logo_base64.length > 80000) delete payload.logo_base64;
+      // A logo the backend would refuse (for example an old cached value) must not block
+      // saving every other setting; it is left out instead.
+      if (!isSavableLogoUrl(payload.logo_url)) delete payload.logo_url;
+      if (!isSavableLogoBase64(payload.logo_base64)) delete payload.logo_base64;
       await saveStoreSettings(payload);
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);

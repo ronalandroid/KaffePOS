@@ -1,4 +1,5 @@
 // src/components/settings/SettingsControls.tsx — shared form controls for the Settings panels
+import { useId } from 'react';
 import { ChevronRight } from 'lucide-react';
 
 interface InpProps {
@@ -7,20 +8,32 @@ interface InpProps {
   onChange: (val: string) => void;
   placeholder?: string;
   note?: string;
+  onBlur?: () => void;
+  /** Inline validation message shown under the field instead of a toast. */
+  error?: string;
 }
 
-export const Inp = ({ label, value, onChange, placeholder, note }: InpProps) => (
-  <div className="space-y-1.5">
-    <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest pl-0.5">{label}</label>
-    <input
-      value={value||''}
-      onChange={e=>onChange(e.target.value)}
-      placeholder={placeholder}
-      className="w-full h-12 border border-slate-100 rounded-2xl px-4 text-[15px] font-bold focus:outline-none focus:ring-4 focus:ring-[#FF6A00]/5 focus:border-[#FF6A00]/20 bg-slate-50/50 transition-all placeholder:text-slate-300 shadow-sm"
-    />
-    {note&&<p className="text-[10px] text-slate-400 font-bold pl-0.5 opacity-80">{note}</p>}
-  </div>
-);
+export const Inp = ({ label, value, onChange, placeholder, note, onBlur, error }: InpProps) => {
+  const id = useId();
+  const errorId = `${id}-error`;
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="text-[11px] font-black text-slate-400 uppercase tracking-widest pl-0.5">{label}</label>
+      <input
+        id={id}
+        value={value||''}
+        onChange={e=>onChange(e.target.value)}
+        onBlur={onBlur}
+        placeholder={placeholder}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : undefined}
+        className="w-full h-12 border border-slate-100 rounded-2xl px-4 text-[15px] font-bold focus:outline-none focus:ring-4 focus:ring-[#FF6A00]/5 focus:border-[#FF6A00]/20 bg-slate-50/50 transition-all placeholder:text-slate-300 shadow-sm"
+      />
+      {error&&<p id={errorId} role="alert" className="text-[11px] text-rose-700 font-bold pl-0.5">{error}</p>}
+      {note&&<p className="text-[10px] text-slate-400 font-bold pl-0.5 opacity-80">{note}</p>}
+    </div>
+  );
+};
 
 interface ToggleProps {
   label: string;
