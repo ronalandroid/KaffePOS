@@ -31,7 +31,7 @@ export const TRIAL_DAYS = 14;
 export const TRIAL_GRACE_DAYS = 3;
 export const TRIAL_MESSAGE = 'Gratis 14 hari dengan semua fitur Signature. Setelah itu akun kembali ke Secangkir gratis sampai kamu memilih paket berbayar.';
 export const PRICING_MAIN_HEADLINE = 'Coba KaffePOS gratis 14 hari dengan semua fitur';
-export const PRICING_SUB_HEADLINE = 'Pakai misi tim, analisis penjualan, dan Kopi Passport selama 14 hari tanpa bayar. Setelah itu mulai Rp49.000/bulan.';
+export const PRICING_SUB_HEADLINE = 'Pakai misi tim, analisis penjualan, dan Kopi Passport selama 14 hari tanpa bayar. Paket berbayar mulai Rp49.000/bulan, dan kamu yang memilih kapan mulai bayar.';
 export const SIGNATURE_TAGLINE = 'Misi dan peringkat tim, analisis penjualan, Kopi Passport lengkap, dan multi kasir.';
 export const ACTIVE_SUBSCRIPTION_PLAN_IDS: SubscriptionPlanId[] = ['secangkir', 'kopi_susu', 'signature'];
 

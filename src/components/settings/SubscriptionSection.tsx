@@ -11,6 +11,7 @@ import {
   formatDateId,
   formatRupiah,
   getPlanDefinition,
+  TRIAL_MESSAGE,
 } from '@/lib/subscriptionPlans';
 import { buildSubscriptionAccess, type SubscriptionAccess } from '@/lib/subscriptionAccess';
 import { isAdminEmail } from '@/lib/admin';
@@ -265,7 +266,7 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
               {activePlan.name}
             </h3>
             <p className="mt-2 max-w-md text-sm font-medium text-slate-600 leading-relaxed">
-              {isTrial ? 'Gratis 14 Hari • Full Akses Signature • Otomatis Rp49.000/bulan setelah trial berakhir' : activePlan.description}
+              {isTrial ? TRIAL_MESSAGE : activePlan.description}
             </p>
           </div>
 
