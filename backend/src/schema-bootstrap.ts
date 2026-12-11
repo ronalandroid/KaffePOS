@@ -5,12 +5,35 @@
  * shared core pool. Extracted from index.ts so the server entrypoint stays focused
  * on wiring. Call order is preserved by bootstrapAllSchemas().
  */
+import { createHash } from 'node:crypto';
 import { pool } from './core/db';
 
-export async function bootstrapAuthSchema() {
-  await pool.query('create extension if not exists pgcrypto');
+type Queryable = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
 
-  await pool.query(`
+/**
+ * Allowed values for notifications.type. Keep in sync with the latest migration that
+ * defines notifications_type_check (backend/migrations/20261211_0001_*). The loyalty
+ * reward alert (routes/loyalty.helpers.ts) inserts type 'loyalty'.
+ */
+export const NOTIFICATION_TYPES = [
+  'system',
+  'info',
+  'success',
+  'warning',
+  'error',
+  'challenge',
+  'stock',
+  'business_alert',
+  'gamification',
+  'loyalty',
+] as const;
+
+const NOTIFICATION_TYPES_SQL = NOTIFICATION_TYPES.map((type) => `'${type}'`).join(', ');
+
+export async function bootstrapAuthSchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
+
+  await db.query(`
     do $$
     declare
       profiles_auth_fk text;
@@ -54,7 +77,7 @@ export async function bootstrapAuthSchema() {
     end $$;
   `);
 
-  await pool.query(`
+  await db.query(`
     alter table public.profiles
       add column if not exists role text not null default 'owner_admin';
 
@@ -95,7 +118,7 @@ export async function bootstrapAuthSchema() {
     end $$;
   `);
 
-  await pool.query(`
+  await db.query(`
     create table if not exists public.notifications (
       id uuid primary key default gen_random_uuid(),
       user_id uuid not null references public.profiles(id) on delete cascade,
@@ -117,12 +140,21 @@ export async function bootstrapAuthSchema() {
     alter table public.notifications
       add column if not exists metadata jsonb not null default '{}'::jsonb;
 
-    alter table public.notifications
-      drop constraint if exists notifications_type_check;
-
-    alter table public.notifications
-      add constraint notifications_type_check
-      check (type in ('system', 'info', 'success', 'warning', 'error', 'challenge', 'stock', 'business_alert', 'gamification'));
+    -- Only add the CHECK when it is missing. The allowed list is owned by versioned
+    -- migrations (20261211_0001); re-creating it here on every boot took an ACCESS
+    -- EXCLUSIVE lock and silently reverted newer lists (it dropped 'loyalty').
+    do $$
+    begin
+      if not exists (
+        select 1 from pg_constraint
+        where conname = 'notifications_type_check'
+          and conrelid = 'public.notifications'::regclass
+      ) then
+        alter table public.notifications
+          add constraint notifications_type_check
+          check (type in (${NOTIFICATION_TYPES_SQL}));
+      end if;
+    end $$;
 
     create index if not exists notifications_user_created_idx
       on public.notifications (user_id, created_at desc);
@@ -221,7 +253,7 @@ export async function bootstrapAuthSchema() {
       on public.subscription_payment_sessions (midtrans_order_id);
   `);
 
-  await pool.query(`
+  await db.query(`
     insert into public.app_auth_credentials (user_id, email, email_verified_at, created_at, updated_at)
     select p.id, lower(trim(p.email)), now(), now(), now()
     from public.profiles p
@@ -234,10 +266,10 @@ export async function bootstrapAuthSchema() {
   `);
 }
 
-export async function bootstrapStockSchema() {
-  await pool.query('create extension if not exists pgcrypto');
+export async function bootstrapStockSchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
 
-  await pool.query(`
+  await db.query(`
     create table if not exists public.inventory (
       id uuid primary key default gen_random_uuid(),
       store_id uuid not null references public.stores(id) on delete cascade,
@@ -329,15 +361,30 @@ export async function bootstrapStockSchema() {
       end loop;
     end $$;
 
-    alter table public.transaction_inventory_audit
-      alter column transaction_id type text using transaction_id::text;
+    -- Guarded so an already-converted table is not rewritten or re-validated on every boot.
+    do $$
+    begin
+      if exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'transaction_inventory_audit'
+          and column_name = 'transaction_id'
+          and data_type <> 'text'
+      ) then
+        alter table public.transaction_inventory_audit
+          alter column transaction_id type text using transaction_id::text;
+      end if;
 
-    alter table public.transaction_inventory_audit
-      drop constraint if exists transaction_inventory_audit_action_check;
-
-    alter table public.transaction_inventory_audit
-      add constraint transaction_inventory_audit_action_check
-      check (action in ('sale', 'void', 'opname'));
+      if not exists (
+        select 1 from pg_constraint
+        where conname = 'transaction_inventory_audit_action_check'
+          and conrelid = 'public.transaction_inventory_audit'::regclass
+      ) then
+        alter table public.transaction_inventory_audit
+          add constraint transaction_inventory_audit_action_check
+          check (action in ('sale', 'void', 'opname'));
+      end if;
+    end $$;
 
     create index if not exists transaction_inventory_audit_transaction_idx
       on public.transaction_inventory_audit (transaction_id, created_at asc);
@@ -367,10 +414,10 @@ export async function bootstrapStockSchema() {
   `);
 }
 
-export async function bootstrapKitchenSchema() {
-  await pool.query('create extension if not exists pgcrypto');
+export async function bootstrapKitchenSchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
 
-  await pool.query(`
+  await db.query(`
     create table if not exists public.kitchen_orders (
       id uuid primary key default gen_random_uuid(),
       store_id uuid not null references public.stores(id) on delete cascade,
@@ -440,10 +487,10 @@ export async function bootstrapKitchenSchema() {
   `);
 }
 
-export async function bootstrapLoyaltySchema() {
-  await pool.query('create extension if not exists pgcrypto');
+export async function bootstrapLoyaltySchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
 
-  await pool.query(`
+  await db.query(`
     create table if not exists public.loyalty_settings (
       store_id uuid primary key references public.stores(id) on delete cascade,
       stamps_required integer not null default 8 check (stamps_required between 2 and 20),
@@ -584,10 +631,10 @@ export async function bootstrapLoyaltySchema() {
   `);
 }
 
-export async function bootstrapChallengeSchema() {
-  await pool.query('create extension if not exists pgcrypto');
+export async function bootstrapChallengeSchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
 
-  await pool.query(`
+  await db.query(`
     create table if not exists public.challenges (
       id uuid primary key default gen_random_uuid(),
       store_id uuid references public.stores(id) on delete cascade,
@@ -637,10 +684,10 @@ export async function bootstrapChallengeSchema() {
   `);
 }
 
-export async function bootstrapSubscriptionPromptSchema() {
-  await pool.query('create extension if not exists pgcrypto');
+export async function bootstrapSubscriptionPromptSchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
 
-  await pool.query(`
+  await db.query(`
     create table if not exists public.subscription_upgrade_prompt_events (
       id uuid primary key default gen_random_uuid(),
       user_id uuid references public.profiles(id) on delete set null,
@@ -662,10 +709,10 @@ export async function bootstrapSubscriptionPromptSchema() {
   `);
 }
 
-export async function bootstrapAiInsightsSchema() {
-  await pool.query('create extension if not exists pgcrypto');
+export async function bootstrapAiInsightsSchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
 
-  await pool.query(`
+  await db.query(`
     create table if not exists public.ai_insights_cache (
       store_id uuid primary key references public.stores(id) on delete cascade,
       generated_by uuid references public.profiles(id) on delete set null,
@@ -680,10 +727,10 @@ export async function bootstrapAiInsightsSchema() {
   `);
 }
 
-export async function bootstrapMajooFnbSchema() {
-  await pool.query('create extension if not exists pgcrypto');
+export async function bootstrapMajooFnbSchema(db: Queryable = pool) {
+  await db.query('create extension if not exists pgcrypto');
 
-  await pool.query(`
+  await db.query(`
     alter table public.transactions
       add column if not exists order_type varchar(32) default 'dine_in',
       add column if not exists table_number varchar(32),
@@ -776,14 +823,90 @@ export async function bootstrapMajooFnbSchema() {
   `);
 }
 
-/** Run every schema bootstrap in dependency order (called once at startup). */
-export async function bootstrapAllSchemas() {
-  await bootstrapAuthSchema();
-  await bootstrapStockSchema();
-  await bootstrapKitchenSchema();
-  await bootstrapLoyaltySchema();
-  await bootstrapChallengeSchema();
-  await bootstrapSubscriptionPromptSchema();
-  await bootstrapAiInsightsSchema();
-  await bootstrapMajooFnbSchema();
+const BOOTSTRAP_STEPS = [
+  bootstrapAuthSchema,
+  bootstrapStockSchema,
+  bootstrapKitchenSchema,
+  bootstrapLoyaltySchema,
+  bootstrapChallengeSchema,
+  bootstrapSubscriptionPromptSchema,
+  bootstrapAiInsightsSchema,
+  bootstrapMajooFnbSchema,
+];
+
+/** Short wait for table locks so a busy table never stalls live traffic behind startup DDL. */
+export const SCHEMA_BOOTSTRAP_LOCK_TIMEOUT = '3s';
+const BOOTSTRAP_STATE_ID = 'app';
+const LOCK_RETRY_DELAYS_MS = [1_000, 3_000];
+
+/**
+ * Fingerprint of the bootstrap code. It changes whenever any statement above changes, so a
+ * new build re-runs the bootstrap once and later boots skip it entirely.
+ */
+export function schemaBootstrapChecksum() {
+  const hash = createHash('sha256');
+  hash.update(NOTIFICATION_TYPES_SQL);
+  for (const step of BOOTSTRAP_STEPS) hash.update(step.toString());
+  return hash.digest('hex');
+}
+
+type BootstrapClient = Queryable & { release: () => void };
+type BootstrapPool = { connect: () => Promise<BootstrapClient> };
+
+function isLockTimeout(error: unknown) {
+  return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === '55P03');
+}
+
+/**
+ * Run every schema bootstrap in dependency order (called once at startup).
+ *
+ * Skips all work when this exact bootstrap already ran against the database (tracked in
+ * public.schema_bootstrap_state), because ALTER TABLE takes an ACCESS EXCLUSIVE lock even when
+ * the column already exists. When it does run, lock_timeout keeps it from queueing behind a
+ * long transaction from the old container; a lock timeout is retried a few times.
+ */
+export async function bootstrapAllSchemas(
+  db: BootstrapPool = pool as unknown as BootstrapPool,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<{ skipped: boolean }> {
+  const checksum = schemaBootstrapChecksum();
+  const client = await db.connect();
+  try {
+    await client.query(`set lock_timeout = '${SCHEMA_BOOTSTRAP_LOCK_TIMEOUT}'`);
+    await client.query(`
+      create table if not exists public.schema_bootstrap_state (
+        id text primary key,
+        checksum text not null,
+        applied_at timestamptz not null default now()
+      )
+    `);
+    const state = await client.query(
+      'select checksum from public.schema_bootstrap_state where id = $1',
+      [BOOTSTRAP_STATE_ID],
+    );
+    if (state.rows[0]?.checksum === checksum) return { skipped: true };
+
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        for (const step of BOOTSTRAP_STEPS) await step(client);
+        break;
+      } catch (error) {
+        if (!isLockTimeout(error) || attempt >= LOCK_RETRY_DELAYS_MS.length) throw error;
+        await sleep(LOCK_RETRY_DELAYS_MS[attempt]);
+      }
+    }
+
+    await client.query(
+      `
+        insert into public.schema_bootstrap_state (id, checksum, applied_at)
+        values ($1, $2, now())
+        on conflict (id) do update set checksum = excluded.checksum, applied_at = now()
+      `,
+      [BOOTSTRAP_STATE_ID, checksum],
+    );
+    return { skipped: false };
+  } finally {
+    await client.query('reset lock_timeout').catch(() => undefined);
+    client.release();
+  }
 }

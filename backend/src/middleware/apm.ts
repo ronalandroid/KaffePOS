@@ -43,8 +43,12 @@ const DEFAULT_SLOW_QUERY_MS = 500;
 const DEFAULT_SLOW_ENDPOINT_MS = 1_000;
 const requestWindow = { total: 0, errors: 0, startedAt: Date.now() };
 
-function routeLabel(req: Request) {
-  return req.route?.path ? `${req.baseUrl}${String(req.route.path)}` : req.path;
+// Unmatched requests (404s, requests rejected before a route matched) share one fixed label.
+// Using the raw path let any client create an unbounded number of metric series.
+export const UNMATCHED_ROUTE_LABEL = 'unmatched';
+
+export function routeLabel(req: Pick<Request, 'route' | 'baseUrl'>) {
+  return req.route?.path ? `${req.baseUrl}${String(req.route.path)}` : UNMATCHED_ROUTE_LABEL;
 }
 
 export function requestContextMiddleware(): RequestHandler {

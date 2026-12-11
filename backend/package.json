@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "KaffePOS backend API for PostgreSQL migration",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
