@@ -18,6 +18,7 @@ import {
   withTransaction,
   ApiError,
   activatePaidSubscription,
+  holdDuplicateCheckoutPayment,
   sendPaymentSuccessEmail,
   log,
   serializeError,
@@ -96,6 +97,14 @@ async function applySubscriptionPaymentResult(result: PaymentStatusResult, event
     );
 
     if (result.internalStatus === 'paid' && !session.subscription_id) {
+      // A second paid session of one checkout chain (an older link the payer still paid) is held
+      // for manual review instead of adding a second period. See holdDuplicateCheckoutPayment.
+      const duplicate = await holdDuplicateCheckoutPayment(client, {
+        userId: session.user_id as string,
+        sessionId: session.id as string,
+        paymentRef: resolvedOrderId,
+      });
+      if (duplicate.held) return null;
       const activation = await activatePaidSubscription(client, {
         userId: session.user_id as string,
         plan: session.plan as 'secangkir' | 'kopi_susu' | 'signature' | 'founder',

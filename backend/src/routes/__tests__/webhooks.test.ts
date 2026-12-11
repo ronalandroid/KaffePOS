@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   tokenConfigured: vi.fn(() => true),
   verifyCallback: vi.fn(),
   checkTransactionStatus: vi.fn(),
+  holdDuplicate: vi.fn(),
 }));
 
 vi.mock('../../core', async () => {
@@ -20,6 +21,7 @@ vi.mock('../../core', async () => {
     insertNotification: vi.fn(),
     broadcastKitchenEvent: vi.fn(),
     activatePaidSubscription: vi.fn().mockResolvedValue(null),
+    holdDuplicateCheckoutPayment: mocks.holdDuplicate,
     sendPaymentSuccessEmail: vi.fn(),
     isMayarWebhookTokenConfigured: mocks.tokenConfigured,
   };
@@ -136,6 +138,7 @@ describe('Mayar webhook route', () => {
     mocks.tokenConfigured.mockReturnValue(true);
     mocks.poolQuery.mockResolvedValue({ rows: [] });
     mocks.clientQuery.mockResolvedValue({ rows: [] });
+    mocks.holdDuplicate.mockResolvedValue({ held: false, duplicateOfSessionId: null });
   });
 
   it('registers GET + POST /api/webhooks/mayar and no DOKU route', () => {
@@ -266,6 +269,29 @@ describe('Mayar webhook route', () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(activatePaidSubscription).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ userId: 'user-1', plan: 'signature', paymentAmount: 129000 }));
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'paid', kind: 'subscription' }));
+  });
+
+  it('does not add a second period when another session of the same checkout chain was already credited', async () => {
+    mocks.verifyCallback.mockResolvedValue(webhookResult({ merchantOrderId: 'MAYAR-SIGM-abcd1234-old', orderIdCandidates: ['MAYAR-SIGM-abcd1234-old'], amount: 129000 }));
+    mocks.poolQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'sess-old', merchant_order_id: 'MAYAR-SIGM-abcd1234-old', provider_reference: PAYMENT_REQUEST_ID, amount: 129000, status: 'cancelled', subscription_id: null }],
+      });
+    mocks.checkTransactionStatus.mockResolvedValue(confirmedResult({ merchantOrderId: 'MAYAR-SIGM-abcd1234-old', amount: 129000 }));
+    mocks.clientQuery.mockResolvedValueOnce({
+      rows: [{ id: 'sess-old', user_id: 'user-1', plan: 'signature', billing_cycle: 'monthly', amount: 129000, merchant_order_id: 'MAYAR-SIGM-abcd1234-old', subscription_id: null, internal_status: 'cancelled', transaction_status: 'superseded', metadata: { supersededAt: '2026-11-16T02:00:00.000Z', supersededBySessionId: 'sess-new' } }],
+    });
+    mocks.holdDuplicate.mockResolvedValue({ held: true, duplicateOfSessionId: 'sess-new' });
+
+    const res = makeRes();
+    const next = vi.fn();
+    await handler(makeReq(), res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(mocks.holdDuplicate).toHaveBeenCalledWith(expect.anything(), { userId: 'user-1', sessionId: 'sess-old', paymentRef: 'MAYAR-SIGM-abcd1234-old' });
+    expect(activatePaidSubscription).not.toHaveBeenCalled();
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'paid', kind: 'subscription' }));
   });
 
