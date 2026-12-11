@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activatePaidSubscription } from './billing';
+import { activatePaidSubscription, buildSubscriptionQuoteForUser } from './billing';
 import type { PoolClient } from './db';
 
 type QueryResult = { rows: Record<string, unknown>[] };
@@ -44,6 +44,21 @@ class BillingClientStub {
         rows: this.subscriptions.filter(
           (row) => row.user_id === params[0] && row.payment_ref === params[1],
         ).slice(0, 1),
+      };
+    }
+
+    if (normalizedSql.includes('and plan = $2') && normalizedSql.includes('order by expires_at desc')) {
+      return {
+        rows: this.subscriptions
+          .filter((row) =>
+            row.user_id === params[0] &&
+            row.status === 'active' &&
+            row.plan === params[1] &&
+            !['free', 'lifetime'].includes(String(row.billing_cycle)) &&
+            row.expires_at != null &&
+            new Date(String(row.expires_at)).getTime() > Date.now())
+          .sort((a, b) => new Date(String(b.expires_at)).getTime() - new Date(String(a.expires_at)).getTime())
+          .slice(0, 1),
       };
     }
 
@@ -201,5 +216,120 @@ describe('activatePaidSubscription idempotency', () => {
     expect(client.subscriptions[0].billing_cycle).toBe('lifetime');
     // Null expiry = permanent access: isSubscriptionExpired treats it as never expiring.
     expect(client.subscriptions[0].expires_at).toBeNull();
+  });
+});
+
+describe('activatePaidSubscription renewal', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  function seedActive(client: BillingClientStub, row: Partial<Record<string, unknown>>) {
+    client.subscriptions.push({
+      id: 'subscription-existing',
+      user_id: 'user-1',
+      plan: 'signature',
+      billing_cycle: 'yearly',
+      status: 'active',
+      payment_ref: 'OLD-REF',
+      ...row,
+    });
+  }
+
+  it('adds the new period after the current expiry when the same plan is renewed early', async () => {
+    const client = new BillingClientStub();
+    const currentExpiry = new Date(Date.now() + 6 * DAY);
+    seedActive(client, { expires_at: currentExpiry.toISOString() });
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({
+      plan: 'signature',
+      billingCycle: 'yearly',
+      paymentAmount: 1199000,
+      paymentRef: 'RENEW-SIGNATURE-YEARLY',
+    }));
+
+    const renewed = client.subscriptions.find((row) => row.payment_ref === 'RENEW-SIGNATURE-YEARLY');
+    const expected = new Date(currentExpiry);
+    expected.setDate(expected.getDate() + 365);
+    expect(renewed?.expires_at).toBe(expected.toISOString());
+    expect(client.subscriptions.find((row) => row.id === 'subscription-existing')?.status).toBe('cancelled');
+  });
+
+  it('gives a second paid session for the same plan its own full period', async () => {
+    const client = new BillingClientStub();
+    client.sessions.set('session-2', { id: 'session-2', user_id: 'user-1', subscription_id: null });
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'QRIS-1' }));
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'VA-1', sessionId: 'session-2' }));
+
+    const first = client.subscriptions.find((row) => row.payment_ref === 'QRIS-1');
+    const second = client.subscriptions.find((row) => row.payment_ref === 'VA-1');
+    const gap = new Date(String(second?.expires_at)).getTime() - new Date(String(first?.expires_at)).getTime();
+    expect(Math.round(gap / DAY)).toBe(30);
+  });
+
+  it('starts from now when the current subscription is a different plan', async () => {
+    const client = new BillingClientStub();
+    seedActive(client, { plan: 'kopi_susu', billing_cycle: 'monthly', expires_at: new Date(Date.now() + 20 * DAY).toISOString() });
+
+    const before = Date.now();
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({
+      plan: 'signature',
+      billingCycle: 'monthly',
+      paymentRef: 'UPGRADE-SIGNATURE',
+    }));
+
+    const upgraded = client.subscriptions.find((row) => row.payment_ref === 'UPGRADE-SIGNATURE');
+    const days = (new Date(String(upgraded?.expires_at)).getTime() - before) / DAY;
+    expect(Math.round(days)).toBe(30);
+  });
+
+  it('does not extend from an expired subscription', async () => {
+    const client = new BillingClientStub();
+    seedActive(client, { plan: 'kopi_susu', billing_cycle: 'monthly', expires_at: new Date(Date.now() - 2 * DAY).toISOString() });
+
+    const before = Date.now();
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'AFTER-EXPIRY' }));
+
+    const renewed = client.subscriptions.find((row) => row.payment_ref === 'AFTER-EXPIRY');
+    const days = (new Date(String(renewed?.expires_at)).getTime() - before) / DAY;
+    expect(Math.round(days)).toBe(30);
+  });
+});
+
+describe('buildSubscriptionQuoteForUser', () => {
+  function historyDb(rows: Record<string, unknown>[]) {
+    const calls: { sql: string; params: unknown[] }[] = [];
+    const db = {
+      async query(sql: string, params: unknown[] = []) {
+        calls.push({ sql: sql.replace(/\s+/g, ' ').trim().toLowerCase(), params });
+        return { rows };
+      },
+    };
+    return { db: db as unknown as PoolClient, calls };
+  }
+  const payload = { plan: 'kopi_susu' as const, billingCycle: 'monthly' as const, paymentMethod: 'qris' as const, voucherCode: 'NGOPIHEMAT' };
+
+  it('gives NGOPIHEMAT to a user with no successful paid subscription', async () => {
+    const { db, calls } = historyDb([]);
+    const quote = await buildSubscriptionQuoteForUser(db, 'user-1', payload);
+    expect(quote.total).toBe(39000);
+    expect(calls[0].sql).toContain('from public.payment_history');
+    expect(calls[0].sql).toContain("status = 'success'");
+    expect(calls[0].sql).toContain('amount > 0');
+    expect(calls[0].params).toEqual(['user-1']);
+  });
+
+  it('refuses NGOPIHEMAT on a renewal with a 400', async () => {
+    const { db } = historyDb([{ '?column?': 1 }]);
+    await expect(buildSubscriptionQuoteForUser(db, 'user-1', payload)).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('langganan berbayar pertama'),
+    });
+  });
+
+  it('skips the history lookup when no voucher is entered', async () => {
+    const { db, calls } = historyDb([]);
+    const quote = await buildSubscriptionQuoteForUser(db, 'user-1', { ...payload, voucherCode: '' });
+    expect(quote.total).toBe(49000);
+    expect(calls).toHaveLength(0);
   });
 });

@@ -116,14 +116,14 @@ export const subscriptionPaymentRequestSchema = z.object({
 
 export const SECANGKIR_TRIAL_DAYS = 14;
 export const SECANGKIR_TRIAL_GRACE_DAYS = 3;
-export const DEFAULT_TRIAL_CONVERSION_PLAN = 'kopi_susu' as const;
-export const DEFAULT_TRIAL_CONVERSION_CYCLE = 'monthly' as const;
-export const DEFAULT_TRIAL_CONVERSION_AMOUNT = 49000;
 
-export function calculateExpiryDate(billingCycle: 'free' | 'lifetime' | 'monthly' | 'quarterly' | 'semiannual' | 'yearly') {
+export function calculateExpiryDate(
+  billingCycle: 'free' | 'lifetime' | 'monthly' | 'quarterly' | 'semiannual' | 'yearly',
+  from: Date = new Date(),
+) {
   // 'lifetime' is the beli-putus (one-time purchase) cycle: no expiry, permanent access.
   if (billingCycle === 'free' || billingCycle === 'lifetime') return null;
-  const expiresAt = new Date();
+  const expiresAt = new Date(from);
   const days = billingCycle === 'monthly' ? 30 : billingCycle === 'quarterly' ? 90 : billingCycle === 'semiannual' ? 180 : 365;
   expiresAt.setDate(expiresAt.getDate() + days);
   return expiresAt;
@@ -134,12 +134,44 @@ export function buildSubscriptionQuoteOrThrow(payload: {
   billingCycle: BillingCycle;
   paymentMethod: SubscriptionPaymentMethodId;
   voucherCode?: string | null;
+  hasPaidBefore?: boolean;
 }) {
   try {
     return buildSubscriptionBillingQuote(payload);
   } catch (error) {
     throw new ApiError(400, error instanceof Error ? error.message : 'Detail checkout tidak valid.');
   }
+}
+
+/** True once the user has a successful, non-zero subscription payment on record. */
+export async function hasPaidSubscriptionBefore(db: Pick<PoolClient, 'query'>, userId: string) {
+  const result = await db.query(
+    `
+      select 1
+      from public.payment_history
+      where user_id = $1
+        and status = 'success'
+        and amount > 0
+      limit 1
+    `,
+    [userId],
+  );
+  return result.rows.length > 0;
+}
+
+/** Quote for a specific user, so first-purchase vouchers are checked against their payment history. */
+export async function buildSubscriptionQuoteForUser(
+  db: Pick<PoolClient, 'query'>,
+  userId: string,
+  payload: {
+    plan: SubscriptionPlanId;
+    billingCycle: BillingCycle;
+    paymentMethod: SubscriptionPaymentMethodId;
+    voucherCode?: string | null;
+  },
+) {
+  const hasPaidBefore = payload.voucherCode?.trim() ? await hasPaidSubscriptionBefore(db, userId) : false;
+  return buildSubscriptionQuoteOrThrow({ ...payload, hasPaidBefore });
 }
 
 
@@ -155,7 +187,7 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
   sessionId?: string | null;
 }) {
   const nowIso = payload.paidAt ?? new Date().toISOString();
-  const expiresAt = calculateExpiryDate(payload.billingCycle)?.toISOString() ?? null;
+  let expiresAt = calculateExpiryDate(payload.billingCycle)?.toISOString() ?? null;
 
   const profileResult = await client.query(
     `
@@ -240,6 +272,30 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
   let subscription = sessionSubscriptionResult.rows[0] ?? existingSubscription.rows[0];
 
   if (!subscription) {
+    // Renewing the same plan early (or paying a second session for it) must not throw away the
+    // days already paid for: the new period starts when the current one ends. Plan changes still
+    // start from now until proration is decided.
+    const currentSamePlan = await client.query(
+      `
+        select id, expires_at
+        from public.subscriptions
+        where user_id = $1
+          and status = 'active'
+          and plan = $2
+          and billing_cycle not in ('free', 'lifetime')
+          and expires_at > now()
+        order by expires_at desc
+        limit 1
+        for update
+      `,
+      [payload.userId, payload.plan],
+    );
+    const currentExpiry = currentSamePlan.rows[0]?.expires_at;
+    if (currentExpiry && expiresAt) {
+      const extendFrom = new Date(Math.max(Date.now(), new Date(String(currentExpiry)).getTime()));
+      expiresAt = calculateExpiryDate(payload.billingCycle, extendFrom)?.toISOString() ?? expiresAt;
+    }
+
     await client.query(
       `
         update public.subscriptions
@@ -454,7 +510,7 @@ export async function activateSecangkirTrial(client: PoolClient, payload: {
       payload.storeId ?? null,
       activatedAt,
       trialEndsAt.toISOString(),
-      'Gratis 14 Hari • Full Akses Signature • Otomatis Rp49.000/bulan setelah trial berakhir',
+      'Gratis 14 Hari • Full Akses Signature • Kembali ke Secangkir gratis setelah trial berakhir',
       `TRIAL-SECANGKIR-${payload.userId.slice(0, 8)}-${Date.now()}`,
       graceEndsAt.toISOString(),
     ],
@@ -465,7 +521,7 @@ export async function activateSecangkirTrial(client: PoolClient, payload: {
     client,
     payload.userId,
     'Trial Signature aktif',
-    'Gratis 14 hari full akses Signature sudah aktif. Setelah trial berakhir, akun otomatis masuk Kopi Susu Rp49.000/bulan.',
+    'Gratis 14 hari full akses Signature sudah aktif. Setelah trial berakhir, akun kembali ke paket Secangkir gratis sampai kamu memilih paket berbayar.',
     'success',
     { plan: 'secangkir', accessPlan: 'signature', trialEndsAt: trialEndsAt.toISOString() },
   );

@@ -396,7 +396,7 @@ async function maybeInsertTrialEndingNotification(
 }
 
 export async function syncProfileSubscriptionState(client: PoolClient, userId: string) {
-  let latestSubscription = await client.query(
+  const latestSubscription = await client.query(
     `
       select
         id,
@@ -427,11 +427,8 @@ export async function syncProfileSubscriptionState(client: PoolClient, userId: s
   );
 
   if (isExpiredTrial) {
-    const nowIso = new Date().toISOString();
-    const nextExpiry = new Date(nowIso);
-    nextExpiry.setDate(nextExpiry.getDate() + 30);
-    const paymentRef = `AUTO-KOPI-SUSU-${userId.slice(0, 8)}-${Date.now()}`;
-
+    // The trial ends on the free Secangkir plan. No paid plan is granted and no bill is created:
+    // a paid plan starts only through activatePaidSubscription after a real payment.
     await client.query(
       `
         update public.subscriptions
@@ -443,92 +440,20 @@ export async function syncProfileSubscriptionState(client: PoolClient, userId: s
       [subscription.id],
     );
 
-    const converted = await client.query(
-      `
-        insert into public.subscriptions (
-          user_id,
-          store_id,
-          tier,
-          period,
-          plan,
-          billing_cycle,
-          status,
-          activated_at,
-          expires_at,
-          amount_paid,
-          payment_amount,
-          payment_method,
-          payment_note,
-          payment_ref,
-          converted_from_subscription_id,
-          updated_at
-        ) values (
-          $1, $2, 'pro', 'monthly', 'kopi_susu', 'monthly', 'active', $3, $4, 0, 49000, 'auto_billing', $5, $6, $7, now()
-        )
-        returning
-          id,
-          user_id,
-          store_id,
-          plan,
-          billing_cycle,
-          payment_ref,
-          activated_at,
-          expires_at,
-          status
-      `,
-      [
-        userId,
-        subscription.store_id ?? null,
-        nowIso,
-        nextExpiry.toISOString(),
-        'Otomatis menjadi Kopi Susu Rp49.000/bulan setelah trial Secangkir berakhir.',
-        paymentRef,
-        subscription.id,
-      ],
-    );
-
-    await client.query(
-      `
-        insert into public.payment_history (
-          user_id,
-          subscription_id,
-          plan,
-          billing_cycle,
-          amount,
-          payment_method,
-          payment_note,
-          payment_ref,
-          status,
-          paid_at
-        ) values (
-          $1, $2, 'kopi_susu', 'monthly', 49000, 'auto_billing', $3, $4, 'pending', $5
-        )
-        on conflict do nothing
-      `,
-      [
-        userId,
-        converted.rows[0]?.id ?? null,
-        'Billing otomatis setelah trial Secangkir. Tagihan dasar Kopi Susu Rp49.000/bulan.',
-        paymentRef,
-        nowIso,
-      ],
-    ).catch((e) => log('error', 'profile.payment_history_insert_failed', { paymentRef, error: serializeError(e) }));
-
     try {
       await insertNotification(
         client,
         userId,
         'Trial selesai',
-        'Trial Secangkir selesai. Akun kamu otomatis masuk Kopi Susu Rp49.000/bulan agar transaksi tetap berjalan.',
+        'Trial kamu sudah selesai dan akun kembali ke paket Secangkir gratis. Pilih Kopi Susu atau Signature di Pengaturan, bagian Billing dan Langganan, kalau ingin fitur lengkap lagi.',
         'info',
-        { previousPlan: 'secangkir', plan: 'kopi_susu', paymentRef },
+        { previousPlan: 'secangkir', plan: 'secangkir', reason: 'trial_expired' },
       );
     } catch {
       // Notification is helpful, but subscription sync must keep going.
     }
 
-    latestSubscription = converted;
-    subscription = latestSubscription.rows[0];
+    subscription = undefined;
   }
 
   const isActive = Boolean(
