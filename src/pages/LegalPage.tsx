@@ -21,7 +21,28 @@ interface LegalDocument {
   sections: LegalSection[];
 }
 
-const LAST_UPDATED = '19 April 2026';
+const LAST_UPDATED = '11 Desember 2026';
+
+/**
+ * Legal identity of the business that runs KaffePOS.
+ * OWNER MUST FILL: the repo has no registered business name, address or NIB/registration
+ * number, so these stay empty until the owner provides them. Do not guess them. While a field
+ * is empty the pages show the support email instead of that detail.
+ */
+const LEGAL_OPERATOR = {
+  name: '',
+  address: '',
+  registrationNumber: '',
+};
+
+function operatorParagraphs(): string[] {
+  const lines: string[] = [];
+  if (LEGAL_OPERATOR.name) lines.push(`Layanan KaffePOS dikelola oleh ${LEGAL_OPERATOR.name}.`);
+  if (LEGAL_OPERATOR.address) lines.push(`Alamat: ${LEGAL_OPERATOR.address}.`);
+  if (LEGAL_OPERATOR.registrationNumber) lines.push(`Nomor Induk Berusaha (NIB): ${LEGAL_OPERATOR.registrationNumber}.`);
+  lines.push(`Untuk urusan hukum, tagihan, dan privasi, hubungi ${SUPPORT_EMAIL}.`);
+  return lines;
+}
 
 const LEGAL_CONTENT: Record<LegalKind, LegalDocument> = {
   terms: {
@@ -46,37 +67,63 @@ const LEGAL_CONTENT: Record<LegalKind, LegalDocument> = {
       {
         title: '3. Langganan dan pembayaran',
         paragraphs: [
-          'Fitur tertentu dapat memerlukan paket berbayar. Tagihan, masa aktif, dan hak akses mengikuti paket yang dipilih pengguna pada saat aktivasi atau perpanjangan.',
-          'Apabila terjadi keterlambatan pembayaran, KaffePOS berhak membatasi fitur berbayar sampai status langganan dipulihkan. Kebijakan refund dan dispute mengikuti kebijakan komersial yang berlaku pada saat transaksi.',
+          'Paket Kopi Susu dan Signature dibayar di muka untuk satu periode: 30, 90, 180, atau 365 hari. Pembayaran diproses oleh Mayar lewat QRIS atau virtual account bank. Paket aktif setelah Mayar mengonfirmasi pembayaran kamu.',
+          'Masa aktif dihitung sejak pembayaran dikonfirmasi. Kalau kamu membayar paket baru saat paket lama masih aktif, paket lama langsung berhenti dan sisa masa aktifnya tidak ditambahkan ke paket baru.',
         ],
       },
       {
-        title: '4. Ketersediaan layanan',
+        title: '4. Perpanjangan dan berhenti berlangganan',
+        paragraphs: [
+          'KaffePOS tidak menarik pembayaran secara otomatis. Kami tidak menyimpan data kartu atau rekening kamu, jadi tidak ada uang yang terpotong sendiri di akhir periode, termasuk saat masa trial 14 hari selesai.',
+          'Untuk memperpanjang, kamu membayar lagi dari menu Pengaturan, bagian Billing dan Langganan. Kalau masa aktif paket berbayar habis dan kamu belum membayar lagi, akun kembali ke paket Secangkir.',
+          'Untuk berhenti berlangganan, cukup jangan bayar periode berikutnya. Paket tetap aktif sampai akhir periode yang sudah kamu bayar.',
+        ],
+      },
+      {
+        title: '5. Pengembalian dana',
+        paragraphs: [
+          'Pembayaran untuk periode yang sudah berjalan tidak dikembalikan, termasuk sisa masa aktif saat kamu berhenti di tengah periode.',
+          `Kalau kamu terkena tagihan ganda, atau sudah membayar tapi paket tidak aktif, kirim bukti pembayaran ke ${SUPPORT_EMAIL}. Kami cek transaksinya di Mayar, lalu mengaktifkan paket kamu atau mengembalikan dana untuk pembayaran yang tidak terpakai.`,
+        ],
+      },
+      {
+        title: '6. Ketersediaan layanan',
         paragraphs: [
           'Kami berupaya menjaga layanan tetap tersedia, namun pemeliharaan terjadwal, gangguan jaringan, kegagalan pihak ketiga, atau kondisi force majeure dapat menyebabkan layanan tidak sepenuhnya tersedia sementara waktu.',
           'Pengguna disarankan tetap menyiapkan prosedur operasional cadangan yang wajar untuk kondisi offline, kendala printer, atau gangguan perangkat.',
         ],
       },
       {
-        title: '5. Pembatasan tanggung jawab',
+        title: '7. Pembatasan tanggung jawab',
         paragraphs: [
           'KaffePOS tidak bertanggung jawab atas kehilangan keuntungan, kerugian tidak langsung, atau dampak lanjutan yang timbul dari penggunaan layanan di luar panduan operasional yang wajar.',
           'Tanggung jawab kami dibatasi pada upaya perbaikan layanan, investigasi insiden, dan dukungan yang proporsional sesuai paket dan kanal support yang berlaku.',
         ],
       },
       {
-        title: '6. Pengakhiran dan bantuan',
+        title: '8. Pengakhiran dan bantuan',
         paragraphs: [
           'Pengguna dapat berhenti menggunakan layanan kapan saja. Kami dapat menangguhkan atau mengakhiri akses akun bila ditemukan pelanggaran keamanan, penyalahgunaan sistem, atau kewajiban komersial yang tidak dipenuhi.',
           'Untuk klarifikasi, komplain, atau kebutuhan bantuan operasional, pengguna dapat menghubungi kanal support resmi KaffePOS yang tercantum pada halaman ini.',
         ],
+      },
+      {
+        title: '9. Hukum yang berlaku',
+        paragraphs: [
+          'Ketentuan ini tunduk pada hukum Republik Indonesia.',
+          'Kalau ada perselisihan, kita coba selesaikan dulu lewat kanal support. Kalau tidak selesai, perselisihan diselesaikan menurut hukum yang berlaku di Indonesia.',
+        ],
+      },
+      {
+        title: '10. Pengelola layanan',
+        paragraphs: operatorParagraphs(),
       },
     ],
   },
   privacy: {
     eyebrow: 'Kebijakan Privasi',
     title: 'Kebijakan Privasi KaffePOS',
-    summary: 'Dokumen ini menjelaskan data yang diproses KaffePOS, tujuan penggunaannya, serta langkah perlindungan yang kami terapkan untuk layanan web dan APK Android.',
+    summary: 'Dokumen ini menjelaskan data yang diproses KaffePOS, tujuan penggunaannya, serta langkah perlindungan yang kami terapkan untuk layanan web KaffePOS.',
     sections: [
       {
         title: '1. Data yang diproses',
@@ -102,8 +149,13 @@ const LEGAL_CONTENT: Record<LegalKind, LegalDocument> = {
       {
         title: '4. Penyedia pihak ketiga',
         paragraphs: [
-          'KaffePOS saat ini menggunakan penyedia infrastruktur pihak ketiga seperti Contabo, Coolify, Cloudflare, Resend, dan Firebase Crashlytics ketika fitur pemantauan APK diaktifkan.',
-          'Pemrosesan oleh pihak ketiga mengikuti kebutuhan operasional layanan dan kebijakan mereka masing-masing sejauh relevan dengan fungsi KaffePOS.',
+          'Mayar memproses pembayaran langganan. Data yang dikirim: nama, email, nominal, dan paket yang kamu beli.',
+          'Resend mengirim email akun, misalnya kode OTP, tautan atur ulang kata sandi, dan bukti pembayaran. Data yang dikirim: alamat email dan isi email tersebut.',
+          'Sentry mencatat error di aplikasi web dan server supaya kami bisa memperbaikinya. Data yang dikirim: pesan error, halaman atau alamat API yang sedang dibuka, serta jenis browser dan perangkat.',
+          'Cloudflare berada di depan situs dan API KaffePOS sebagai CDN dan perlindungan dari serangan. Semua permintaan ke KaffePOS, termasuk alamat IP kamu, melewati Cloudflare.',
+          'Server aplikasi dan database berjalan di VPS sewaan dari Contabo dan dikelola dengan Coolify.',
+          'Firebase Crashlytics hanya dipakai di aplikasi Android. Aplikasi Android belum tersedia, jadi saat ini tidak ada data yang dikirim ke Crashlytics.',
+          'Sebagian penyedia di atas memproses data di server di luar Indonesia. Pemrosesan oleh mereka juga mengikuti kebijakan privasi masing-masing.',
         ],
       },
       {
@@ -111,6 +163,7 @@ const LEGAL_CONTENT: Record<LegalKind, LegalDocument> = {
         paragraphs: [
           'Data disimpan selama diperlukan untuk operasional layanan, kepatuhan, penyelesaian sengketa, audit keamanan, dan dukungan pelanggan sesuai kebutuhan bisnis yang wajar.',
           'Pengguna dapat meminta pembaruan data akun, klarifikasi penggunaan data, atau bantuan penutupan akun melalui kanal support resmi KaffePOS.',
+          `Kamu bisa meminta salinan data akun, perbaikan data yang salah, penghapusan akun, atau menarik persetujuan pemrosesan data dengan mengirim email ke ${SUPPORT_EMAIL}.`,
         ],
       },
       {
@@ -118,6 +171,10 @@ const LEGAL_CONTENT: Record<LegalKind, LegalDocument> = {
         paragraphs: [
           'Jika ada pertanyaan mengenai privasi, insiden akun, atau permintaan bantuan terkait data, silakan hubungi KaffePOS melalui email atau WhatsApp resmi yang tercantum di bawah.',
         ],
+      },
+      {
+        title: '7. Pengelola layanan',
+        paragraphs: operatorParagraphs(),
       },
     ],
   },
