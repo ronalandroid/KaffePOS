@@ -1,4 +1,5 @@
 import {
+  pool,
   withTransaction,
   ApiError,
   assertStoreOwned,
@@ -11,14 +12,14 @@ import { prepareMenuItemPatchPayload } from '../lib/menuRecipePayload';
 
 export class MenuService {
   static async listMenuItems(storeId: string, userId: string) {
+    // Check access on every call. The cache is keyed by store only, so an ownership check
+    // inside the cache-miss factory would let any caller read a menu someone else just cached.
+    await assertStoreOwned(pool, storeId, userId);
     return cache.getOrSet(`menu-items:${storeId}`, async () => {
-      const result = await withTransaction(async (client) => {
-        await assertStoreOwned(client, storeId, userId);
-        return client.query(
-          `select ${menuColumns} from public.menu_items where store_id = $1 order by sort_order asc, created_at asc`,
-          [storeId],
-        );
-      });
+      const result = await pool.query(
+        `select ${menuColumns} from public.menu_items where store_id = $1 order by sort_order asc, created_at asc`,
+        [storeId],
+      );
       return result.rows;
     }, cacheTtl.menuItems);
   }
