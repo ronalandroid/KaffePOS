@@ -17,7 +17,7 @@ import {
   type UserRole,
 } from '../lib/accessControl';
 import { canCashierLogin, normalizeCashierStatus } from '../lib/cashierManagement';
-import { assertDemoWriteAllowed } from '../lib/demoReadOnly';
+import { assertDemoStoreWriteAllowed, assertDemoWriteAllowed } from '../lib/demoReadOnly';
 
 export type AuthenticatedUser = {
   id: string;
@@ -131,6 +131,7 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       expiresAt: session.expires_at as string,
     };
     assertDemoWriteAllowed(req);
+    await assertDemoStoreWriteAllowed(req);
 
     void pool.query(
       `

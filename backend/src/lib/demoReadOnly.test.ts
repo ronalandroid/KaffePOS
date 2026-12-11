@@ -5,8 +5,15 @@ vi.mock('../core/db', () => ({ pool: { query: vi.fn() } }));
 
 import { pool } from '../core/db';
 import { authenticate } from '../core/middleware';
-import { DEMO_CASHIER_ID, DEMO_OWNER_ID } from '../services/DemoAccountService';
-import { DEMO_READ_ONLY_MESSAGE, isDemoWriteBlocked } from './demoReadOnly';
+import { DEMO_CASHIER_ID, DEMO_OWNER_ID, DEMO_STORE_ID } from '../services/DemoAccountService';
+import storesRouter from '../routes/stores';
+import {
+  DEMO_READ_ONLY_MESSAGE,
+  assertDemoStoreWriteAllowed,
+  clearDemoMemberCache,
+  demoStoreWriteGuard,
+  isDemoWriteBlocked,
+} from './demoReadOnly';
 
 const query = pool.query as unknown as ReturnType<typeof vi.fn>;
 const req = (method: string, originalUrl: string) => ({ method, originalUrl, url: originalUrl });
@@ -42,7 +49,10 @@ describe('demo account is view-only', () => {
 });
 
 describe('authenticate enforces the demo read-only rule', () => {
-  beforeEach(() => query.mockReset());
+  beforeEach(() => {
+    query.mockReset();
+    clearDemoMemberCache();
+  });
 
   function sessionRow(userId: string, role: string) {
     return {
@@ -74,5 +84,71 @@ describe('authenticate enforces the demo read-only rule', () => {
 
   it('lets the demo owner read', async () => {
     expect(await run('GET', '/api/cashiers', DEMO_OWNER_ID)).toBeUndefined();
+  });
+});
+
+describe('demo store membership guard', () => {
+  const VISITOR_CASHIER = '44444444-4444-4444-8444-444444444444';
+  const REAL_OWNER = '11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    query.mockReset();
+    clearDemoMemberCache();
+  });
+
+  function asUser(userId: string, method: string, url: string) {
+    return { method, originalUrl: url, url, authUser: { id: userId, role: 'cashier', permissions: [] } } as unknown as Request;
+  }
+
+  it('blocks writes by any user assigned to the demo store, not only the two demo accounts', async () => {
+    query.mockImplementation(async (_sql: string, params: unknown[]) => ({ rows: [{ member: params[0] === VISITOR_CASHIER }] }));
+
+    await expect(assertDemoStoreWriteAllowed(asUser(VISITOR_CASHIER, 'POST', '/api/transactions/checkout')))
+      .rejects.toMatchObject({ status: 403, message: DEMO_READ_ONLY_MESSAGE });
+    const [sql, params] = query.mock.calls[0];
+    expect(String(sql)).toContain('a.store_id = $2 or a.owner_id = $3');
+    expect(params).toEqual([VISITOR_CASHIER, DEMO_STORE_ID, DEMO_OWNER_ID]);
+
+    await expect(assertDemoStoreWriteAllowed(asUser(REAL_OWNER, 'POST', '/api/transactions/checkout'))).resolves.toBeUndefined();
+  });
+
+  it('lets demo members read and does not query for reads', async () => {
+    await expect(assertDemoStoreWriteAllowed(asUser(VISITOR_CASHIER, 'GET', '/api/menu-items'))).resolves.toBeUndefined();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('caches the membership answer per user', async () => {
+    query.mockResolvedValue({ rows: [{ member: false }] });
+    await assertDemoStoreWriteAllowed(asUser(REAL_OWNER, 'POST', '/api/open-bills'));
+    await assertDemoStoreWriteAllowed(asUser(REAL_OWNER, 'PATCH', '/api/open-bills/x'));
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs before every route of the first router mounted after authenticate', () => {
+    const first = (storesRouter as unknown as { stack: Array<{ route?: unknown; handle: unknown }> }).stack[0];
+    expect(first.route).toBeUndefined();
+    expect(first.handle).toBe(demoStoreWriteGuard);
+  });
+
+  it('authenticate refuses a visitor-created demo cashier writing', async () => {
+    query
+      .mockResolvedValueOnce({
+        rows: [{
+          session_id: 'session-1',
+          expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+          user_id: VISITOR_CASHIER,
+          email: 'tamu@contoh.id',
+          email_verified_at: new Date().toISOString(),
+          role: 'cashier',
+          account_status: 'active',
+          has_active_assignment: true,
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [{ member: true }] })
+      .mockResolvedValue({ rows: [] });
+    const request = { method: 'POST', originalUrl: '/api/transactions/checkout', url: '/api/transactions/checkout', headers: { authorization: 'Bearer token' } } as unknown as Request;
+    const next = vi.fn();
+    await authenticate(request, {} as Response, next);
+    expect(next.mock.calls[0]?.[0]).toMatchObject({ status: 403, message: DEMO_READ_ONLY_MESSAGE });
   });
 });

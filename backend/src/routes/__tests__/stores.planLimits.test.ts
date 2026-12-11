@@ -20,6 +20,7 @@ vi.mock('../../core', async () => {
 vi.mock('bcryptjs', () => ({ default: { hash: vi.fn(async () => 'hashed') } }));
 
 import storesRouter, { CASHIER_EMAIL_TAKEN_MESSAGE } from '../stores';
+import { STORE_LOGO_INVALID_MESSAGE } from '../../lib/storeLogo';
 
 const OWNER = '22222222-2222-4222-8222-222222222222';
 const STORE = '11111111-1111-4111-8111-111111111111';
@@ -167,5 +168,30 @@ describe('POST /api/cashiers email ownership', () => {
     const update = client.query.mock.calls.find(([sql]) => String(sql).includes('update public.app_auth_credentials'));
     expect(String(update?.[0])).toContain('email_verified_at = $2');
     expect(update?.[1]).toEqual(['kasir-baru@kedai.id', null, expect.any(String), CASHIER]);
+  });
+});
+
+describe('PATCH /api/stores logo', () => {
+  beforeEach(() => client.query.mockReset());
+
+  it('refuses a logo that is not an http(s) link before saving anything', async () => {
+    mockDb(PLANS.signature, 1);
+    const { error } = await run('patch', '/api/stores/:storeId', { logo_url: 'javascript:alert(1)' }, { storeId: STORE });
+    expect(error).toMatchObject({ status: 400, message: STORE_LOGO_INVALID_MESSAGE });
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes('update public.stores'))).toBe(false);
+  });
+
+  it('saves an https logo link', async () => {
+    mockDb(PLANS.signature, 1);
+    const base = client.query.getMockImplementation()!;
+    client.query.mockImplementation(async (sql: string, params?: unknown[]) => (
+      String(sql).includes('update public.stores')
+        ? { rows: [{ id: STORE, owner_id: OWNER, store_name: 'Kedai', logo_url: params?.[0] }] }
+        : base(sql, params)
+    ));
+    const { error } = await run('patch', '/api/stores/:storeId', { logo_url: 'https://cdn.kedai.id/logo.png' }, { storeId: STORE });
+    expect(error).toBeUndefined();
+    const update = client.query.mock.calls.find(([sql]) => String(sql).includes('update public.stores'));
+    expect(update?.[1]?.[0]).toBe('https://cdn.kedai.id/logo.png');
   });
 });

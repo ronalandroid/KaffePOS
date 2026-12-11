@@ -22,6 +22,8 @@ import {
 } from '../core';
 import { revokeUserSessions } from '../core/session';
 import { assertPlanFeature } from '../lib/planAccess';
+import { assertValidStoreLogoFields } from '../lib/storeLogo';
+import { demoStoreWriteGuard } from '../lib/demoReadOnly';
 import {
   cashierCreateInputSchema,
   cashierUpdateInputSchema,
@@ -30,6 +32,11 @@ import {
 
 const router = Router();
 const storeIdSchema = z.string().uuid();
+
+// This router is the first one mounted after `authenticate` in index.ts (under /api and
+// /api/v1), so this runs for every authenticated API request: writes by anyone assigned to the
+// shared demo store are refused here, not only writes by the two demo user ids.
+router.use(demoStoreWriteGuard);
 
 export const CASHIER_EMAIL_TAKEN_MESSAGE =
   'Email ini sudah terdaftar di KaffePOS. Pakai email lain untuk akun kasir.';
@@ -141,6 +148,7 @@ router.patch('/api/stores/:storeId', requirePermission('can_manage_settings'), a
       'receipt_custom_line2',
       'timezone',
     ]);
+    assertValidStoreLogoFields(payload);
     const { clause, values } = buildUpdateClause(payload);
 
     const result = await withTransaction(async (client) => {

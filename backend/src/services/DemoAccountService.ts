@@ -7,6 +7,7 @@
  */
 import bcrypt from 'bcryptjs';
 import type { PoolClient } from '../core';
+import { log, serializeError } from '../core/errors';
 
 export const DEMO_OWNER_ID = '00000000-0000-4000-8000-00000000de01';
 export const DEMO_CASHIER_ID = '00000000-0000-4000-8000-00000000de02';
@@ -28,6 +29,53 @@ async function getDemoPasswordHash(): Promise<string> {
 export function isDemoAccountEmail(email: string): boolean {
   const normalized = email.trim().toLowerCase();
   return normalized === DEMO_OWNER_EMAIL || normalized === DEMO_CASHIER_EMAIL;
+}
+
+/**
+ * Before the demo was view-only, visitors could add outlets and cashiers under the demo owner.
+ * Those cashiers (with the emails visitors typed) could still sign in and write to the shared
+ * store, and every visitor saw the extra outlets. Turn those logins off, drop their outlet
+ * assignments and the extra outlets. Runs in a savepoint so a failure never blocks demo login.
+ */
+async function removeDemoVisitorLeftovers(client: PoolClient): Promise<void> {
+  await client.query('savepoint demo_visitor_cleanup');
+  try {
+    const visitorCashiers = await client.query(
+      `
+        select distinct a.cashier_id
+        from public.cashier_outlet_assignments a
+        join public.profiles p on p.id = a.cashier_id
+        where (a.owner_id = $1 or a.store_id = $2)
+          and a.cashier_id <> $3
+          and p.role = 'cashier'
+      `,
+      [DEMO_OWNER_ID, DEMO_STORE_ID, DEMO_CASHIER_ID],
+    );
+    const cashierIds = visitorCashiers.rows.map((row: { cashier_id: string }) => row.cashier_id);
+    if (cashierIds.length > 0) {
+      await client.query(
+        'update public.app_auth_sessions set revoked_at = now() where user_id = any($1::uuid[]) and revoked_at is null',
+        [cashierIds],
+      );
+      await client.query('delete from public.app_auth_credentials where user_id = any($1::uuid[])', [cashierIds]);
+      await client.query(
+        'delete from public.cashier_outlet_assignments where cashier_id = any($1::uuid[]) and (owner_id = $2 or store_id = $3)',
+        [cashierIds, DEMO_OWNER_ID, DEMO_STORE_ID],
+      );
+      await client.query(
+        `update public.profiles set email = null, account_status = 'inactive', updated_at = now() where id = any($1::uuid[]) and role = 'cashier'`,
+        [cashierIds],
+      );
+    }
+    await client.query(
+      'delete from public.stores where owner_id = $1 and id <> $2',
+      [DEMO_OWNER_ID, DEMO_STORE_ID],
+    );
+    await client.query('release savepoint demo_visitor_cleanup');
+  } catch (error) {
+    await client.query('rollback to savepoint demo_visitor_cleanup');
+    log('warn', 'demo.visitor_cleanup_failed', { error: serializeError(error) });
+  }
 }
 
 export async function ensureDemoAccountsSeeded(client: PoolClient): Promise<void> {
@@ -119,10 +167,26 @@ export async function ensureDemoAccountsSeeded(client: PoolClient): Promise<void
       )
       on conflict (id) do update set
         owner_id = excluded.owner_id,
-        store_name = excluded.store_name
+        store_name = excluded.store_name,
+        address = excluded.address,
+        whatsapp = excluded.whatsapp,
+        tax_percent = excluded.tax_percent,
+        receipt_header = excluded.receipt_header,
+        receipt_footer = excluded.receipt_footer,
+        logo_url = null,
+        logo_base64 = null,
+        tagline = null,
+        email = null,
+        website = null,
+        receipt_custom_line1 = null,
+        receipt_custom_line2 = null,
+        updated_at = now()
     `,
     [DEMO_STORE_ID, DEMO_OWNER_ID],
   );
+
+  // 4b. Undo what visitors changed before the demo became view-only.
+  await removeDemoVisitorLeftovers(client);
 
   // 5. Link Demo Cashier to Demo Store
   await client.query(
