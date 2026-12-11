@@ -185,9 +185,25 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
   paymentNote?: string | null;
   paidAt?: string;
   sessionId?: string | null;
+  /**
+   * When the user already has an active, unexpired period of the same plan, start the new period
+   * at its end instead of now. On for real payments (early renewal, a second paid session) so no
+   * paid day is lost. Admin manual activation passes false unless the admin asked to extend.
+   */
+  extendSamePlan?: boolean;
 }) {
   const nowIso = payload.paidAt ?? new Date().toISOString();
   let expiresAt = calculateExpiryDate(payload.billingCycle)?.toISOString() ?? null;
+  const extendSamePlan = payload.extendSamePlan ?? true;
+
+  // Serialise every activation for this user. Without it, two sessions for the same plan settled
+  // at the same moment both read the old row, the second cancels the first's new row, and one
+  // paid period is lost. Every read below runs after the lock, so under READ COMMITTED it sees
+  // what an earlier activation for this user committed.
+  await client.query(
+    `select pg_advisory_xact_lock(hashtextextended('subscription-activation:' || $1::text, 0))`,
+    [payload.userId],
+  );
 
   const profileResult = await client.query(
     `
@@ -275,21 +291,26 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
     // Renewing the same plan early (or paying a second session for it) must not throw away the
     // days already paid for: the new period starts when the current one ends. Plan changes still
     // start from now until proration is decided.
-    const currentSamePlan = await client.query(
-      `
-        select id, expires_at
-        from public.subscriptions
-        where user_id = $1
-          and status = 'active'
-          and plan = $2
-          and billing_cycle not in ('free', 'lifetime')
-          and expires_at > now()
-        order by expires_at desc
-        limit 1
-        for update
-      `,
-      [payload.userId, payload.plan],
-    );
+    // Rows written by the removed trial auto-conversion (payment_method 'auto_billing') were never
+    // paid, so their remaining days are not carried over.
+    const currentSamePlan = extendSamePlan
+      ? await client.query(
+        `
+          select id, expires_at
+          from public.subscriptions
+          where user_id = $1
+            and status = 'active'
+            and plan = $2
+            and billing_cycle not in ('free', 'lifetime')
+            and coalesce(payment_method, '') <> 'auto_billing'
+            and expires_at > now()
+          order by expires_at desc
+          limit 1
+          for update
+        `,
+        [payload.userId, payload.plan],
+      )
+      : { rows: [] as Record<string, unknown>[] };
     const currentExpiry = currentSamePlan.rows[0]?.expires_at;
     if (currentExpiry && expiresAt) {
       const extendFrom = new Date(Math.max(Date.now(), new Date(String(currentExpiry)).getTime()));

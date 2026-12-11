@@ -26,8 +26,46 @@ class BillingClientStub {
     });
   }
 
+  readonly activationLocks: unknown[] = [];
+  readonly queryLog: string[] = [];
+  private lockTail: Promise<void> = Promise.resolve();
+
+  /**
+   * Runs fn as one transaction. pg_advisory_xact_lock waits for the previous holder's transaction
+   * to finish, like Postgres releasing the lock at commit.
+   */
+  async transaction<T>(fn: (client: PoolClient) => Promise<T>) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const tx = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('pg_advisory_xact_lock')) {
+          this.activationLocks.push(params[0]);
+          const previous = this.lockTail;
+          this.lockTail = previous.then(() => released);
+          await previous;
+          return { rows: [] };
+        }
+        return this.query(sql, params);
+      },
+    };
+    try {
+      return await fn(tx as unknown as PoolClient);
+    } finally {
+      release();
+    }
+  }
+
   async query(sql: string, params: unknown[] = []): Promise<QueryResult> {
     const normalizedSql = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+    this.queryLog.push(normalizedSql);
+    // Yield like a real round trip, so concurrent activations interleave between statements.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    if (normalizedSql.includes('pg_advisory_xact_lock')) {
+      this.activationLocks.push(params[0]);
+      return { rows: [] };
+    }
 
     if (normalizedSql.includes('from public.profiles') && normalizedSql.includes('where id = $1')) {
       return { rows: params[0] === this.profile.id ? [this.profile] : [] };
@@ -55,6 +93,7 @@ class BillingClientStub {
             row.status === 'active' &&
             row.plan === params[1] &&
             !['free', 'lifetime'].includes(String(row.billing_cycle)) &&
+            row.payment_method !== 'auto_billing' &&
             row.expires_at != null &&
             new Date(String(row.expires_at)).getTime() > Date.now())
           .sort((a, b) => new Date(String(b.expires_at)).getTime() - new Date(String(a.expires_at)).getTime())
@@ -292,6 +331,67 @@ describe('activatePaidSubscription renewal', () => {
     const renewed = client.subscriptions.find((row) => row.payment_ref === 'AFTER-EXPIRY');
     const days = (new Date(String(renewed?.expires_at)).getTime() - before) / DAY;
     expect(Math.round(days)).toBe(30);
+  });
+});
+
+describe('activatePaidSubscription locking and admin start date', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('takes a per-user activation lock before reading any subscription', async () => {
+    const client = new BillingClientStub();
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload());
+
+    expect(client.activationLocks).toEqual(['user-1']);
+    expect(client.queryLog[0]).toContain('pg_advisory_xact_lock');
+    expect(client.queryLog[0]).toContain("'subscription-activation:'");
+  });
+
+  it('keeps both paid periods when two sessions for the same plan settle at the same moment', async () => {
+    const client = new BillingClientStub();
+    client.sessions.set('session-2', { id: 'session-2', user_id: 'user-1', subscription_id: null });
+
+    await Promise.all([
+      client.transaction((tx) => activatePaidSubscription(tx, createPayload({ paymentRef: 'QRIS-1' }))),
+      client.transaction((tx) => activatePaidSubscription(tx, createPayload({ paymentRef: 'VA-1', sessionId: 'session-2' }))),
+    ]);
+
+    const active = client.subscriptions.filter((row) => row.status === 'active');
+    expect(active).toHaveLength(1);
+    const days = (new Date(String(active[0].expires_at)).getTime() - Date.now()) / DAY;
+    expect(Math.round(days)).toBe(60);
+    expect(client.paymentHistory).toHaveLength(2);
+  });
+
+  it('starts from now when extendSamePlan is false, even with an active period of the same plan', async () => {
+    const client = new BillingClientStub();
+    client.subscriptions.push({
+      id: 'subscription-existing', user_id: 'user-1', plan: 'kopi_susu', billing_cycle: 'monthly',
+      status: 'active', payment_ref: 'OLD-REF', expires_at: new Date(Date.now() + 20 * DAY).toISOString(),
+    });
+
+    const before = Date.now();
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({
+      paymentRef: 'MANUAL-1', sessionId: null, paymentMethod: 'manual_transfer', extendSamePlan: false,
+    }));
+
+    const manual = client.subscriptions.find((row) => row.payment_ref === 'MANUAL-1');
+    expect(Math.round((new Date(String(manual?.expires_at)).getTime() - before) / DAY)).toBe(30);
+    expect(client.queryLog.some((sql) => sql.includes('order by expires_at desc'))).toBe(false);
+  });
+
+  it('does not carry over days from an unpaid trial auto-conversion row', async () => {
+    const client = new BillingClientStub();
+    client.subscriptions.push({
+      id: 'subscription-auto', user_id: 'user-1', plan: 'kopi_susu', billing_cycle: 'monthly',
+      status: 'active', payment_ref: 'AUTO-KOPI-SUSU-user-1-1', payment_method: 'auto_billing',
+      expires_at: new Date(Date.now() + 25 * DAY).toISOString(),
+    });
+
+    const before = Date.now();
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'FIRST-PAID' }));
+
+    const paid = client.subscriptions.find((row) => row.payment_ref === 'FIRST-PAID');
+    expect(Math.round((new Date(String(paid?.expires_at)).getTime() - before) / DAY)).toBe(30);
   });
 });
 
