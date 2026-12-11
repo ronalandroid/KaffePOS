@@ -11,6 +11,7 @@ import {
   withTransaction,
   activatePaidSubscription,
   holdDuplicateCheckoutPayment,
+  lockCheckoutChainForSettlement,
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
   buildSubscriptionQuoteForUser,
@@ -21,6 +22,9 @@ import { createPaymentProvider, getActivePaymentProviderName } from '../payments
 import { requirePosQrisEnabled } from '../lib/posQris';
 
 const router = Router();
+
+/** Postgres SQLSTATE for deadlock_detected. */
+const DEADLOCK_DETECTED = '40P01';
 
 let subscriptionSchemaReady: Promise<void> | null = null;
 
@@ -212,7 +216,11 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
     }
     const paidAt = checked.paidAt ?? new Date().toISOString();
     let heldForReview = false;
-    await withTransaction(async (client) => {
+    const settle = () => withTransaction(async (client) => {
+      heldForReview = false;
+      // Lock order: per-user activation lock and the checkout chain's rows first, then this row
+      // (the webhook does the same), so two settlements of one chain queue instead of deadlocking.
+      await lockCheckoutChainForSettlement(client, { userId: session.user_id as string, sessionId: session.id });
       // Lock the session row so this manual check can't race the webhook path into
       // a double activation; re-read subscription_id under the lock.
       const lockedResult = await client.query(
@@ -262,6 +270,15 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
         });
       }
     });
+    try {
+      await settle();
+    } catch (error) {
+      // A deadlock with a settlement that does not follow the lock order (Postgres aborts one side)
+      // is retried once: the retry sees what the other transaction committed.
+      if ((error as { code?: string }).code !== DEADLOCK_DETECTED) throw error;
+      log('warn', 'subscription_payment.check_deadlock_retry', { paymentId: session.id });
+      await settle();
+    }
     res.json({
       paymentId: session.id,
       provider: checkProvider,

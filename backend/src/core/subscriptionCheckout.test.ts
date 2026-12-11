@@ -4,6 +4,7 @@ import {
   holdDuplicateCheckoutPayment,
   isCreatingCheckoutSession,
   isSupersededCheckoutSession,
+  lockCheckoutChainForSettlement,
   prepareSubscriptionCheckout,
   relabelReusedCheckoutMethod,
 } from './billing';
@@ -15,6 +16,7 @@ class CheckoutDbStub {
   sessions: Row[] = [];
   redemptions: Row[] = [];
   queries: string[] = [];
+  rowLocks: string[][] = [];
 
   addSession(row: Partial<Row>) {
     this.sessions.push({
@@ -63,6 +65,26 @@ class CheckoutDbStub {
       row.qr_string = null;
       row.metadata = { ...(row.metadata as Row), selectedPaymentMethod: params[2] };
       return { rows: [{ ...row }] };
+    }
+    if (q.includes("transaction_status = 'create_failed'") && q.startsWith('select id from')) {
+      const rows = this.sessions.filter((row) => row.user_id === params[0] && row.plan === params[1] && row.billing_cycle === params[2]
+        && row.subscription_id == null && row.transaction_status === 'create_failed'
+        && !(row.metadata as Row | undefined)?.supersededBySessionId
+        && Date.now() - new Date(String(row.created_at)).getTime() < Number(params[3]) * 60_000);
+      return { rows: rows.map((row) => ({ id: row.id })) };
+    }
+    if (q.startsWith('select id from public.subscription_payment_sessions where id = any($1::uuid[]) order by id for update')) {
+      this.rowLocks.push([...(params[0] as string[])]);
+      return { rows: [] };
+    }
+    if (q.startsWith('update public.subscription_payment_sessions') && q.includes("'linkedafterfailureat'")) {
+      const ids = params[0] as string[];
+      for (const row of this.sessions) {
+        if (ids.includes(String(row.id)) && row.subscription_id == null && !(row.metadata as Row | undefined)?.supersededBySessionId) {
+          row.metadata = { ...(row.metadata as Row), supersededBySessionId: params[1], linkedAfterFailureAt: 'now' };
+        }
+      }
+      return { rows: [] };
     }
     if (q.startsWith('update public.subscription_payment_sessions')) {
       const ids = params[0] as string[];
@@ -132,6 +154,50 @@ describe('prepareSubscriptionCheckout', () => {
     expect((db.sessions[0].metadata as Row).supersededBySessionId).toBe('new-session');
     const supersede = db.queries.find((q) => q.includes("'supersededbysessionid'"));
     expect(supersede).toContain('and subscription_id is null');
+  });
+
+  it('locks the sessions it changes in id order before updating them', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'b-old', amount: 49000 });
+    db.addSession({ id: 'a-failed', amount: 44000, internal_status: 'failed', transaction_status: 'create_failed', metadata: { voucherCode: 'KOPI10' } });
+
+    await prepareSubscriptionCheckout(db, { ...base, amount: 39000, voucherCode: 'NGOPIHEMAT', supersededBySessionId: 'new-session' });
+
+    expect(db.rowLocks).toEqual([['b-old', 'a-failed']]);
+    const lock = db.queries.findIndex((q) => q.includes('order by id for update'));
+    const firstUpdate = db.queries.findIndex((q) => q.startsWith('update public.subscription_payment_sessions'));
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(firstUpdate);
+  });
+
+  it('links a superseder that failed to the retry, so the older link and the retry stay one chain', async () => {
+    const db = new CheckoutDbStub();
+    // A was shown to the payer, then superseded by B; B failed at Mayar or while storing its link.
+    db.addSession({ id: 'a', amount: 49000, internal_status: 'cancelled', transaction_status: 'superseded', metadata: { voucherCode: '', supersededBySessionId: 'b' } });
+    db.addSession({ id: 'b', amount: 44000, internal_status: 'failed', transaction_status: 'create_failed', metadata: { voucherCode: 'KOPI10' } });
+
+    const reused = await prepareSubscriptionCheckout(db, { ...base, amount: 44000, voucherCode: 'KOPI10', supersededBySessionId: 'c' });
+
+    expect(reused).toBeNull();
+    const b = db.sessions.find((row) => row.id === 'b')!;
+    expect(b).toMatchObject({ internal_status: 'failed', transaction_status: 'create_failed' });
+    expect((b.metadata as Row).supersededBySessionId).toBe('c');
+    // A keeps its own link to B, so A, B and C form one chain.
+    expect((db.sessions.find((row) => row.id === 'a')!.metadata as Row).supersededBySessionId).toBe('b');
+  });
+
+  it('leaves failed sessions alone when they are old, already linked, or for another plan', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'old-failed', transaction_status: 'create_failed', internal_status: 'failed', created_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString() });
+    db.addSession({ id: 'linked-failed', transaction_status: 'create_failed', internal_status: 'failed', metadata: { voucherCode: '', supersededBySessionId: 'x' } });
+    db.addSession({ id: 'plan-failed', plan: 'signature', transaction_status: 'create_failed', internal_status: 'failed' });
+
+    await prepareSubscriptionCheckout(db, { ...base, supersededBySessionId: 'c' });
+
+    expect((db.sessions[0].metadata as Row).supersededBySessionId).toBeUndefined();
+    expect((db.sessions[1].metadata as Row).supersededBySessionId).toBe('x');
+    expect((db.sessions[2].metadata as Row).supersededBySessionId).toBeUndefined();
+    expect(db.rowLocks).toEqual([]);
   });
 
   it('refuses NGOPIHEMAT while another NGOPIHEMAT session is still open', async () => {
@@ -237,7 +303,7 @@ function holdClient(siblings: Row[], options: { alreadyMarked?: boolean } = {}) 
     async query(sql: string, params: unknown[] = []) {
       const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
       calls.push({ sql: q, params });
-      if (q.startsWith('with recursive chain')) return { rows: siblings };
+      if (q.startsWith('with recursive chain')) return { rows: [{ id: 'sess-old', subscription_id: null, internal_status: 'paid' }, ...siblings] };
       if (q.includes("'manualreview', 'duplicate_checkout_payment'")) {
         return { rows: options.alreadyMarked ? [] : [{ id: params[0] }] };
       }
@@ -305,6 +371,47 @@ describe('holdDuplicateCheckoutPayment', () => {
     const result = await holdDuplicateCheckoutPayment(client, input);
 
     expect(result.held).toBe(false);
-    expect(calls.map((call) => call.sql.slice(0, 30))).toHaveLength(2);
+    expect(calls.some((call) => call.sql.startsWith('update'))).toBe(false);
+  });
+
+  it('takes the activation lock, then locks every chain row in id order, before deciding', async () => {
+    const { client, calls } = holdClient([
+      { id: 'sess-new', subscription_id: null, internal_status: 'pending', transaction_status: 'pending' },
+    ]);
+
+    await holdDuplicateCheckoutPayment(client, input);
+
+    expect(calls[0].sql).toContain("'subscription-activation:'");
+    expect(calls[1].sql.startsWith('with recursive chain')).toBe(true);
+    expect(calls[2].sql).toContain('order by id for update');
+    expect(calls[2].params).toEqual([['sess-old', 'sess-new']]);
+    // Read again under the lock; no new session showed up, so nothing else is locked.
+    expect(calls[3].sql.startsWith('with recursive chain')).toBe(true);
+    expect(calls.filter((call) => call.sql.includes('order by id for update'))).toHaveLength(1);
+    const close = calls.findIndex((call) => call.sql.includes("'closedbypaidsessionid'"));
+    expect(close).toBeGreaterThan(3);
+  });
+});
+
+describe('lockCheckoutChainForSettlement', () => {
+  it('locks a session that joined the chain between the read and the lock', async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    let reads = 0;
+    const client = {
+      async query(sql: string, params: unknown[] = []) {
+        const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+        calls.push({ sql: q, params });
+        if (q.startsWith('with recursive chain')) {
+          reads += 1;
+          return { rows: reads === 1 ? [{ id: 'a' }, { id: 'b' }] : [{ id: 'a' }, { id: 'b' }, { id: 'c' }] };
+        }
+        return { rows: [] };
+      },
+    };
+
+    const chain = await lockCheckoutChainForSettlement(client, { userId: 'user-1', sessionId: 'a' });
+
+    expect(chain.map((row) => row.id)).toEqual(['a', 'b', 'c']);
+    expect(calls.filter((call) => call.sql.includes('order by id for update')).map((call) => call.params[0])).toEqual([['a', 'b'], ['c']]);
   });
 });
