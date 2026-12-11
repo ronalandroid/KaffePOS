@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { getRecipeSaveErrorMessage, normalizeUserFacingError } from './errorMessages';
+import { PAYLOAD_TOO_LARGE_MESSAGE, getRecipeSaveErrorMessage, normalizeUserFacingError } from './errorMessages';
 
 describe('user-facing error messages', () => {
+  it('explains a 413 even when a proxy returns an HTML body', () => {
+    expect(normalizeUserFacingError({ message: 'Request gagal (413)', status: 413 })).toBe(PAYLOAD_TOO_LARGE_MESSAGE);
+    expect(PAYLOAD_TOO_LARGE_MESSAGE).not.toMatch(/[!\u2014]/);
+  });
+
   it('hides generic backend/internal wording from users', () => {
     expect(normalizeUserFacingError({ message: 'Terjadi kesalahan di backend.', status: 500 })).toBe(
       'Terjadi gangguan pada server. Coba lagi beberapa saat.',

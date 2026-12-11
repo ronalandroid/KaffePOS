@@ -10,7 +10,12 @@
 // Run once after user logs in for the first time.
 // ═══════════════════════════════════════════════════════════════════
 
+import { ApiError } from '@/lib/api/client';
 import { importLocalStoragePayload } from '@/lib/backendApi';
+
+/** Shown when the server rejects the import because the request body is over its 1 MB limit. */
+export const MIGRATION_TOO_LARGE_MESSAGE =
+  'Data lama di perangkat ini terlalu besar untuk dikirim sekaligus (batas 1 MB). Belum ada yang dipindahkan dan datanya tetap tersimpan di perangkat ini. Hubungi tim KaffePOS supaya datanya dipindahkan bertahap.';
 
 interface MigrationResult {
   success: boolean;
@@ -193,6 +198,10 @@ export async function migrateFromLocalStorage(
     return result;
 
   } catch (e:any) {
+    if (e instanceof ApiError && e.status === 413) {
+      result.errors.push(MIGRATION_TOO_LARGE_MESSAGE);
+      return result;
+    }
     result.errors.push(`Fatal: ${(e as Error).message}`);
     console.error('[Migration] Fatal error:', e);
     return result;
