@@ -16,7 +16,7 @@ export async function sendEmail(payload: { to: string; subject: string; html: st
 
 // ── Email code ─────────────────────────────────────────────────
 
-export async function createEmailCode(client: PoolClient, email: string, purpose: 'signup' | 'reset_password') {
+export async function createEmailCode(client: PoolClient, email: string, purpose: 'signup' | 'reset_password' | 'owner_claim') {
   const code = generateOtpCode();
   const expiresAt = addMinutes(new Date(), env.EMAIL_CODE_TTL_MINUTES).toISOString();
 

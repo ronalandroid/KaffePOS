@@ -31,10 +31,13 @@ import {
 const router = Router();
 const storeIdSchema = z.string().uuid();
 
+export const CASHIER_EMAIL_TAKEN_MESSAGE =
+  'Email ini sudah terdaftar di KaffePOS. Pakai email lain untuk akun kasir.';
+
 /** Cashier logins are created without proof of email ownership, so never for an admin address. */
 export function assertCashierEmailAllowed(email: string) {
   if (adminEmails.has(email.trim().toLowerCase())) {
-    throw new ApiError(409, 'Email kasir sudah digunakan.');
+    throw new ApiError(409, CASHIER_EMAIL_TAKEN_MESSAGE);
   }
 }
 
@@ -204,7 +207,7 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
         [payload.email],
       );
       if (existingEmail.rows[0]) {
-        throw new ApiError(409, 'Email kasir sudah digunakan.');
+        throw new ApiError(409, CASHIER_EMAIL_TAKEN_MESSAGE);
       }
 
       const userId = randomUUID();
@@ -220,6 +223,9 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
         [userId, username, payload.displayName, payload.email, status],
       );
 
+      // The owner typed this email, which proves nothing about who owns the inbox. The login
+      // stays unverified until the cashier confirms the code sent to it on first login, and the
+      // real inbox owner can still sign up as an owner until then (see lib/ownerEmailClaim.ts).
       await client.query(
         `
           insert into public.app_auth_credentials (
@@ -228,7 +234,7 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
             password_hash,
             email_verified_at,
             updated_at
-          ) values ($1, $2, $3, now(), now())
+          ) values ($1, $2, $3, null, now())
         `,
         [userId, payload.email, passwordHash],
       );
@@ -271,7 +277,7 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
       return serializeCashier(cashier.rows[0]);
     });
 
-    res.status(201).json({ cashier: result });
+    res.status(201).json({ cashier: result, needsEmailVerification: true });
   } catch (error) {
     next(error);
   }
@@ -309,7 +315,7 @@ router.patch('/api/cashiers/:cashierId', requirePermission('can_manage_users'), 
           [payload.email, cashierId],
         );
         if (conflict.rows[0]) {
-          throw new ApiError(409, 'Email kasir sudah digunakan.');
+          throw new ApiError(409, CASHIER_EMAIL_TAKEN_MESSAGE);
         }
       }
 
@@ -331,7 +337,11 @@ router.patch('/api/cashiers/:cashierId', requirePermission('can_manage_users'), 
       }
 
       const credentialUpdates: Record<string, unknown> = {};
-      if (payload.email) credentialUpdates.email = payload.email;
+      if (payload.email && payload.email !== existing.rows[0].email) {
+        // A new address has to be verified again by the cashier, like a new cashier login.
+        credentialUpdates.email = payload.email;
+        credentialUpdates.email_verified_at = null;
+      }
       if (payload.password) credentialUpdates.password_hash = await bcrypt.hash(payload.password, 12);
       if (Object.keys(credentialUpdates).length > 0) {
         credentialUpdates.updated_at = new Date().toISOString();

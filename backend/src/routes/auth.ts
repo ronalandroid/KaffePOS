@@ -46,6 +46,14 @@ import { writeAuditLog } from '../lib/auditLog';
 import { assertLoginNotLocked, clearFailedLogin, recordFailedLogin } from '../lib/loginLockout';
 import { getClientIp } from '../lib/clientIp';
 import {
+  OWNER_CLAIM_PURPOSE,
+  completeOwnerEmailClaim,
+  discardOwnerEmailClaim,
+  findPendingOwnerEmailClaim,
+  reissueOwnerEmailClaimCode,
+  startOwnerEmailClaim,
+} from '../lib/ownerEmailClaim';
+import {
   getPermissionsForRole,
   normalizeUserRole,
 } from '../lib/accessControl';
@@ -129,6 +137,11 @@ const emailOnlySchema = z.object({
   email: z.string().trim().email(),
 });
 
+const resendVerificationSchema = emailOnlySchema.extend({
+  /** 'register' when the code screen follows a sign-up, so a pending owner sign-up gets its code. */
+  intent: z.enum(['register', 'login']).optional(),
+});
+
 const verifyEmailSchema = z.object({
   email: z.string().trim().email(),
   code: z.string().trim().length(6),
@@ -171,7 +184,7 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
     const result = await withTransaction(async (client) => {
       const existingCredential = await client.query(
         `
-          select c.user_id, c.email_verified_at, p.username, p.display_name
+          select c.user_id, c.email_verified_at, p.username, p.display_name, p.role
           from public.app_auth_credentials c
           join public.profiles p on p.id = c.user_id
           where c.email = $1
@@ -184,10 +197,20 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         throw new ApiError(409, 'Email sudah terdaftar. Silakan login atau kirim ulang email verifikasi.');
       }
 
-      const userId = existingCredential.rows[0]?.user_id ?? randomUUID();
-      const resolvedUsername = await resolveUniqueUsername(client, payload.username);
       const displayName = payload.username.trim();
       const passwordHash = await bcrypt.hash(payload.password, 12);
+
+      if (existingCredential.rows[0] && existingCredential.rows[0].role === 'cashier') {
+        // An owner typed this email in as a cashier login that was never verified. Leave that
+        // login alone; the email moves to this new owner account only after the code sent to
+        // the inbox is confirmed.
+        const claimCode = await startOwnerEmailClaim(client, { email, passwordHash, displayName });
+        return { userId: null, email, code: claimCode.code, storeName: displayName };
+      }
+      await discardOwnerEmailClaim(client, email);
+
+      const userId = existingCredential.rows[0]?.user_id ?? randomUUID();
+      const resolvedUsername = await resolveUniqueUsername(client, payload.username);
 
       let createdStoreId: string | null = null;
 
@@ -280,7 +303,7 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
 
     // Track referral registration if referral code exists
     const referralCode = req.cookies?.kpos_ref || req.query?.ref as string;
-    if (referralCode) {
+    if (referralCode && result.userId) {
       await handleReferralRegistration(pool, result.userId, referralCode);
     }
 
@@ -296,10 +319,18 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
 
 router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, res, next) => {
   try {
-    const payload = emailOnlySchema.parse(req.body);
+    const payload = resendVerificationSchema.parse(req.body);
     const email = normalizeEmail(payload.email);
 
     const result = await withTransaction(async (client) => {
+      if (payload.intent === 'register') {
+        const pendingClaim = await findPendingOwnerEmailClaim(client, email);
+        if (pendingClaim) {
+          const claimCode = await reissueOwnerEmailClaimCode(client, email);
+          return { code: claimCode.code, storeName: pendingClaim.display_name };
+        }
+      }
+
       const credential = await client.query(
         `
           select c.user_id, c.email_verified_at, p.display_name
@@ -352,10 +383,10 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
     const verified = await withTransaction(async (client) => {
       const codeResult = await client.query(
         `
-          select id
+          select id, purpose
           from public.email_verification_codes
           where email = $1
-            and purpose = 'signup'
+            and purpose in ('signup', $3)
             and code = $2
             and consumed_at is null
             and expires_at > now()
@@ -363,12 +394,27 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
           limit 1
           for update
         `,
-        [email, payload.code],
+        [email, payload.code, OWNER_CLAIM_PURPOSE],
       );
 
       if (!codeResult.rows[0]) {
         throw new ApiError(400, 'Kode verifikasi tidak valid atau sudah kedaluwarsa.');
       }
+
+      if (codeResult.rows[0].purpose === OWNER_CLAIM_PURPOSE) {
+        const claimed = await completeOwnerEmailClaim(client, email);
+        await insertAuthNotification(
+          client,
+          claimed.userId,
+          'Email terverifikasi',
+          'Akun KaffePOS kamu sudah aktif dan siap dipakai.',
+          'success',
+        );
+        return claimed;
+      }
+
+      // The inbox owner verified the existing login, so any pending owner sign-up is moot.
+      await discardOwnerEmailClaim(client, email);
 
       const credentialResult = await client.query(
         `
@@ -396,7 +442,7 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
 
       const profileResult = await client.query(
         `
-          select display_name
+          select display_name, role
           from public.profiles
           where id = $1
           limit 1
@@ -415,10 +461,14 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
       return {
         userId: credential.user_id as string,
         storeName: (profileResult.rows[0]?.display_name as string | null) ?? email.split('@')[0],
+        isCashier: profileResult.rows[0]?.role === 'cashier',
       };
     });
 
-    await sendWelcomeEmail(email, verified.storeName);
+    // The welcome email walks an owner through setting up the store; a cashier has nothing to set up.
+    if (!('isCashier' in verified && verified.isCashier)) {
+      await sendWelcomeEmail(email, verified.storeName);
+    }
 
     res.json({
       success: true,

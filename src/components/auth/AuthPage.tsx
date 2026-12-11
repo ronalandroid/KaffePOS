@@ -169,7 +169,9 @@ export default function AuthPage() {
     setErr('');
     setOk('');
     try {
-      const result = await resendVerification(email.trim());
+      // After a sign-up the code screen asks for the sign-up code; from the login form (for
+      // example a cashier's first login) it asks for the code of the existing login.
+      const result = await resendVerification(email.trim(), mode === 'register' ? 'register' : 'login');
       if (result.error) {
         setErr(result.error || 'Gagal mengirim ulang email verifikasi.');
         return;
@@ -177,12 +179,17 @@ export default function AuthPage() {
 
       setOk('Kode verifikasi baru sudah dikirim lewat email.');
       setResendCooldown(60);
+      if (mode === 'login') {
+        // Open the code entry so an unverified login can be confirmed right here.
+        setVerificationCode('');
+        setRegistered(true);
+      }
     } catch (error) {
       setErr(normalizeUserFacingError(error, 'Gagal mengirim ulang email verifikasi.'));
     } finally {
       setResending(false);
     }
-  }, [email, resendCooldown, resendVerification]);
+  }, [email, mode, resendCooldown, resendVerification]);
 
   const handleVerificationCheck = useCallback(async () => {
     if (verificationCode.replace(/\D/g, '').length !== 6) {

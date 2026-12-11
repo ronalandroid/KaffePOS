@@ -101,7 +101,7 @@ export const registerRequest = (payload: { email: string; password: string; user
     json: payload,
   });
 
-export const resendVerificationRequest = (payload: { email: string }) =>
+export const resendVerificationRequest = (payload: { email: string; intent?: 'register' | 'login' }) =>
   apiFetch<{ success: boolean; message: string }>('/api/auth/verification/resend', {
     method: 'POST',
     auth: false,
