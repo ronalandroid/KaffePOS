@@ -196,7 +196,7 @@ export default function PricingPage({
           </div>
           <div className="inline-flex w-fit items-center gap-2 rounded-full border border-orange-100 bg-white px-3 py-2 text-[10px] font-black uppercase tracking-wider text-orange-700">
             <Users size={16} />
-            Mobile-first & siap APK
+            Jalan di browser HP & tablet
           </div>
         </div>
 
