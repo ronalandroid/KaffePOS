@@ -54,7 +54,7 @@ export default function UpgradePrompt({
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
           <button type="button"
             onClick={openSubscription}
-            className="group inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-slate-900 px-6 text-sm font-black text-white shadow-lg transition-all active:scale-95 hover:bg-slate-800"
+            className="group inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-slate-900 px-6 text-sm font-black text-white shadow-lg transition-[background-color,transform] motion-reduce:transition-none active:scale-95 hover:bg-slate-800"
           >
             {actionLabel}
             <ArrowRight size={20} className="transition-transform group-hover:translate-x-1" />
@@ -63,7 +63,7 @@ export default function UpgradePrompt({
             href={INSTAGRAM_ADMIN_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-slate-100 bg-white px-6 text-sm font-bold text-slate-600 transition-all active:scale-95 hover:bg-slate-50"
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-slate-100 bg-white px-6 text-sm font-bold text-slate-600 transition-[background-color,transform] motion-reduce:transition-none active:scale-95 hover:bg-slate-50"
           >
             <MessageCircle size={20} />
             Hubungi Admin

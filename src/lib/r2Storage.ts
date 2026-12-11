@@ -14,35 +14,42 @@ const WORKER_URL = import.meta.env.VITE_R2_WORKER_URL
   || 'https://kaffepos-images.YOUR_CF_SUBDOMAIN.workers.dev';
 
 // ── Kompres gambar sebelum upload (max 500KB, max 800px) ──────────
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Gagal membaca gambar'));
+    img.src = src;
+  });
+}
+
 export async function compressImage(
   file: File,
   maxWidthPx = 800,
   qualityJpeg = 0.82,
 ): Promise<Blob> {
+  const url = URL.createObjectURL(file);
+  let img: HTMLImageElement;
+  try {
+    img = await loadImage(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+
+  const scale = Math.min(1, maxWidthPx / Math.max(img.width, img.height));
+  const w     = Math.round(img.width  * scale);
+  const h     = Math.round(img.height * scale);
+  const canvas = document.createElement('canvas');
+  canvas.width  = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(img, 0, 0, w, h);
   return new Promise((resolve, reject) => {
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      const scale = Math.min(1, maxWidthPx / Math.max(img.width, img.height));
-      const w     = Math.round(img.width  * scale);
-      const h     = Math.round(img.height * scale);
-      const canvas = document.createElement('canvas');
-      canvas.width  = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d')!;
-      ctx.drawImage(img, 0, 0, w, h);
-      canvas.toBlob(
-        blob => blob ? resolve(blob) : reject(new Error('Kompres gagal')),
-        'image/jpeg',
-        qualityJpeg,
-      );
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error('Gagal membaca gambar'));
-    };
-    img.src = url;
+    canvas.toBlob(
+      blob => blob ? resolve(blob) : reject(new Error('Kompres gagal')),
+      'image/jpeg',
+      qualityJpeg,
+    );
   });
 }
 

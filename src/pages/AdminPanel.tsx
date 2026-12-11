@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { CreditCard, Loader2, RefreshCw } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -9,7 +9,8 @@ import {
   getAdminSubscriptionOverview,
   verifyAdminMfa,
 } from '@/lib/backendApi';
-import { ADMIN_EMAILS, isAdminEmail } from '@/lib/admin';
+import { isAdminEmail } from '@/lib/admin';
+import { AdminAccessDenied } from '@/pages/admin/adminUi';
 import { isAdminCommissionEnabled } from '@/lib/config/feature-flags';
 import {
   BILLING_CYCLE_LABELS,
@@ -53,6 +54,11 @@ type ProfileRow = {
 
 const TABS = ['activate', 'subscriptions', 'history'] as const;
 const ADMIN_PLAN_IDS = ACTIVE_SUBSCRIPTION_PLAN_IDS;
+const TAB_LABELS: Record<typeof TABS[number], string> = {
+  activate: 'Aktifkan Langganan',
+  subscriptions: 'Active Subscriptions',
+  history: 'Payment History',
+};
 
 async function activateSubscriptionForAdmin(
   userId: string,
@@ -72,6 +78,123 @@ async function activateSubscriptionForAdmin(
   });
 }
 
+type ActivationForm = {
+  email: string;
+  plan: string;
+  billingCycle: string;
+  paymentAmount: number;
+  paymentNote: string;
+};
+
+function ActivateSubscriptionForm({
+  form,
+  setForm,
+  saving,
+  onActivate,
+}: {
+  form: ActivationForm;
+  setForm: Dispatch<SetStateAction<ActivationForm>>;
+  saving: boolean;
+  onActivate: () => void;
+}) {
+  const fieldId = useId();
+  const emailId = `${fieldId}-email`;
+  const planId = `${fieldId}-plan`;
+  const billingId = `${fieldId}-billing`;
+  const amountId = `${fieldId}-amount`;
+  const noteId = `${fieldId}-note`;
+
+  return (
+    <div className="rounded-[32px] border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="grid gap-4 md:grid-cols-2">
+        <div>
+          <label htmlFor={emailId} className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Email User</label>
+          <input
+            id={emailId}
+            value={form.email}
+            onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))}
+            placeholder="user@kaffepos.com"
+            className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
+          />
+        </div>
+
+        <div>
+          <label htmlFor={planId} className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Paket</label>
+          <select
+            id={planId}
+            value={form.plan}
+            onChange={(event) => {
+              const plan = event.target.value;
+              setForm((current) => ({
+                ...current,
+                plan,
+                paymentAmount: getPlanPrice(plan, current.billingCycle),
+              }));
+            }}
+            className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
+          >
+            {ADMIN_PLAN_IDS.map((id) => (
+              <option key={id} value={id}>{SUBSCRIPTION_PLANS[id].name}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor={billingId} className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Billing Cycle</label>
+          <select
+            id={billingId}
+            value={form.billingCycle}
+            onChange={(event) => {
+              const billingCycle = event.target.value;
+              setForm((current) => ({
+                ...current,
+                billingCycle,
+                paymentAmount: getPlanPrice(current.plan, billingCycle),
+              }));
+            }}
+            className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
+          >
+            {Object.entries(BILLING_CYCLE_LABELS).map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor={amountId} className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Nominal Transfer</label>
+          <input
+            id={amountId}
+            type="number"
+            value={form.paymentAmount}
+            onChange={(event) => setForm((current) => ({ ...current, paymentAmount: Number(event.target.value) }))}
+            className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
+          />
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <label htmlFor={noteId} className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Catatan</label>
+        <textarea
+          id={noteId}
+          value={form.paymentNote}
+          onChange={(event) => setForm((current) => ({ ...current, paymentNote: event.target.value }))}
+          placeholder="Nama pengirim, bank, catatan konfirmasi, dll"
+          className="min-h-[110px] w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
+        />
+      </div>
+
+      <button type="button"
+        onClick={onActivate}
+        disabled={saving}
+        className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-slate-900 px-5 py-3 text-sm font-black text-white disabled:opacity-60"
+      >
+        {saving && <Loader2 size={16} className="animate-spin" />}
+        Aktifkan Langganan
+      </button>
+    </div>
+  );
+}
+
 export default function AdminPanel() {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<typeof TABS[number]>('activate');
@@ -82,7 +205,7 @@ export default function AdminPanel() {
   const [subscriptions, setSubscriptions] = useState<AdminSubscriptionRow[]>([]);
   const [paymentHistory, setPaymentHistory] = useState<AdminPaymentRow[]>([]);
   const [filters, setFilters] = useState({ plan: 'all', status: 'all', expiry: 'all' });
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<ActivationForm>({
     email: '',
     plan: 'kopi_susu',
     billingCycle: 'monthly',
@@ -174,16 +297,10 @@ export default function AdminPanel() {
   if (!isAdminEmail(user?.email)) {
     if (!user) return <Navigate to="/login" replace />;
     return (
-      <div className="min-h-[100dvh] bg-slate-100 px-4 py-12">
-        <div className="mx-auto max-w-xl rounded-3xl border border-red-200 bg-white p-8 text-center shadow-sm">
-          <p className="text-sm font-black tracking-[0.2em] text-red-500">Akses Ditolak</p>
-          <h1 className="mt-3 text-2xl font-black text-slate-900">Halaman ini khusus admin.</h1>
-          <p className="mt-3 text-sm text-slate-500">
-            Email kamu belum ada di whitelist admin. Tambahkan email di konfigurasi jika perlu akses internal.
-          </p>
-          <p className="mt-4 text-xs text-slate-400">Whitelist saat ini: {ADMIN_EMAILS.join(', ')}</p>
-        </div>
-      </div>
+      <AdminAccessDenied
+        description="Email kamu belum ada di whitelist admin. Tambahkan email di konfigurasi jika perlu akses internal."
+        whitelistLabel="Whitelist saat ini"
+      />
     );
   }
 
@@ -322,7 +439,7 @@ export default function AdminPanel() {
                 onClick={() => setActiveTab(tab)}
                 className={`rounded-full px-4 py-2 text-sm font-black ${activeTab === tab ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
               >
-                {tab === 'activate' ? 'Aktifkan Langganan' : tab === 'subscriptions' ? 'Active Subscriptions' : 'Payment History'}
+                {TAB_LABELS[tab]}
               </button>
             ))}
 
@@ -359,104 +476,23 @@ export default function AdminPanel() {
         )}
 
         {activeTab === 'activate' && (
-          <div className="rounded-[32px] border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="grid gap-4 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Email User</label>
-                <input
-                  value={form.email}
-                  onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))}
-                  placeholder="user@kaffepos.com"
-                  className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Paket</label>
-                <select
-                  value={form.plan}
-                  onChange={(event) => {
-                    const plan = event.target.value;
-                    setForm((current) => ({
-                      ...current,
-                      plan,
-                      paymentAmount: getPlanPrice(plan, current.billingCycle),
-                    }));
-                  }}
-                  className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
-                >
-                  {ADMIN_PLAN_IDS.map((planId) => (
-                    <option key={planId} value={planId}>{SUBSCRIPTION_PLANS[planId].name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Billing Cycle</label>
-                <select
-                  value={form.billingCycle}
-                  onChange={(event) => {
-                    const billingCycle = event.target.value;
-                    setForm((current) => ({
-                      ...current,
-                      billingCycle,
-                      paymentAmount: getPlanPrice(current.plan, billingCycle),
-                    }));
-                  }}
-                  className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
-                >
-                  {Object.entries(BILLING_CYCLE_LABELS).map(([key, label]) => (
-                    <option key={key} value={key}>{label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Nominal Transfer</label>
-                <input
-                  type="number"
-                  value={form.paymentAmount}
-                  onChange={(event) => setForm((current) => ({ ...current, paymentAmount: Number(event.target.value) }))}
-                  className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
-                />
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <label className="mb-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-400">Catatan</label>
-              <textarea
-                value={form.paymentNote}
-                onChange={(event) => setForm((current) => ({ ...current, paymentNote: event.target.value }))}
-                placeholder="Nama pengirim, bank, catatan konfirmasi, dll"
-                className="min-h-[110px] w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-slate-900"
-              />
-            </div>
-
-            <button type="button"
-              onClick={handleActivate}
-              disabled={saving}
-              className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-slate-900 px-5 py-3 text-sm font-black text-white disabled:opacity-60"
-            >
-              {saving && <Loader2 size={16} className="animate-spin" />}
-              Aktifkan Langganan
-            </button>
-          </div>
+          <ActivateSubscriptionForm form={form} setForm={setForm} saving={saving} onActivate={handleActivate} />
         )}
 
         {activeTab === 'subscriptions' && (
           <div className="rounded-[32px] border border-slate-200 bg-white p-6 shadow-sm">
             <div className="grid gap-3 md:grid-cols-3">
-              <select value={filters.plan} onChange={(event) => setFilters((current) => ({ ...current, plan: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
+              <select aria-label="Filter paket" value={filters.plan} onChange={(event) => setFilters((current) => ({ ...current, plan: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
                 <option value="all">Semua paket</option>
                 {ADMIN_PLAN_IDS.map((planId) => <option key={planId} value={planId}>{SUBSCRIPTION_PLANS[planId].name}</option>)}
               </select>
-              <select value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
+              <select aria-label="Filter status" value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
                 <option value="all">Semua status</option>
                 <option value="active">Active</option>
                 <option value="expired">Expired</option>
                 <option value="cancelled">Cancelled</option>
               </select>
-              <select value={filters.expiry} onChange={(event) => setFilters((current) => ({ ...current, expiry: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
+              <select aria-label="Filter masa berlaku" value={filters.expiry} onChange={(event) => setFilters((current) => ({ ...current, expiry: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
                 <option value="all">Semua expiry</option>
                 <option value="7days">Habis ≤ 7 hari</option>
                 <option value="expired">Sudah expired</option>

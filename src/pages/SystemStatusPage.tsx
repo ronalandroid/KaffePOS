@@ -19,6 +19,49 @@ type StatusResponse = {
   warnings?: string[];
 };
 
+type CheckItem = { label: string; ok: boolean; detail: string };
+
+function buildCheckItems(status: StatusResponse): CheckItem[] {
+  return [
+    { label: 'Backend', ok: status.checks.backend.ok, detail: status.service },
+    { label: 'Database', ok: status.checks.database.ok, detail: `${status.checks.database.latencyMs ?? '-'} ms` },
+    { label: 'Email', ok: status.checks.email.ok, detail: status.checks.email.fromEmail || (status.checks.email.ok ? 'Aktif' : 'Belum dikonfigurasi') },
+    {
+      label: 'Payment',
+      ok: status.checks.payment.commerciallyReady ?? status.checks.payment.ok,
+      detail: `${status.checks.payment.provider} · ${status.checks.payment.environment}`,
+    },
+  ];
+}
+
+const yesNo = (value: boolean) => (value ? 'Ya' : 'Belum');
+
+function AnalyticsProviderCard({
+  name,
+  id,
+  configured,
+  scriptInjected,
+  runtimeReady,
+}: {
+  name: string;
+  id: string | null | undefined;
+  configured: boolean;
+  scriptInjected: boolean;
+  runtimeReady: boolean;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+      <p className="text-sm font-semibold text-slate-300">{name}</p>
+      <p className="mt-2 text-sm text-slate-400">{configured ? id : 'Belum dikonfigurasi di build ini'}</p>
+      <div className="mt-3 space-y-1 text-xs text-slate-500">
+        <p>Configured: {yesNo(configured)}</p>
+        <p>Script injected: {yesNo(scriptInjected)}</p>
+        <p>Runtime ready: {yesNo(runtimeReady)}</p>
+      </div>
+    </div>
+  );
+}
+
 export default function SystemStatusPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -97,16 +140,7 @@ export default function SystemStatusPage() {
         {status && (
           <>
             <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-              {[
-                { label: 'Backend', ok: status.checks.backend.ok, detail: status.service },
-                { label: 'Database', ok: status.checks.database.ok, detail: `${status.checks.database.latencyMs ?? '-'} ms` },
-                { label: 'Email', ok: status.checks.email.ok, detail: status.checks.email.fromEmail || (status.checks.email.ok ? 'Aktif' : 'Belum dikonfigurasi') },
-                {
-                  label: 'Payment',
-                  ok: status.checks.payment.commerciallyReady ?? status.checks.payment.ok,
-                  detail: `${status.checks.payment.provider} · ${status.checks.payment.environment}`,
-                },
-              ].map((item) => (
+              {buildCheckItems(status).map((item) => (
                 <div key={item.label} className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
                   <div className="flex items-center justify-between">
                     <p className="text-sm font-semibold text-slate-300">{item.label}</p>
@@ -174,24 +208,20 @@ export default function SystemStatusPage() {
                 </div>
               )}
               <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-                  <p className="text-sm font-semibold text-slate-300">Google Analytics</p>
-                  <p className="mt-2 text-sm text-slate-400">{analytics.ga.configured ? analytics.ga.measurementId : 'Belum dikonfigurasi di build ini'}</p>
-                  <div className="mt-3 space-y-1 text-xs text-slate-500">
-                    <p>Configured: {analytics.ga.configured ? 'Ya' : 'Belum'}</p>
-                    <p>Script injected: {analytics.ga.scriptInjected ? 'Ya' : 'Belum'}</p>
-                    <p>Runtime ready: {analytics.ga.runtimeReady ? 'Ya' : 'Belum'}</p>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-                  <p className="text-sm font-semibold text-slate-300">Microsoft Clarity</p>
-                  <p className="mt-2 text-sm text-slate-400">{analytics.clarity.configured ? analytics.clarity.projectId : 'Belum dikonfigurasi di build ini'}</p>
-                  <div className="mt-3 space-y-1 text-xs text-slate-500">
-                    <p>Configured: {analytics.clarity.configured ? 'Ya' : 'Belum'}</p>
-                    <p>Script injected: {analytics.clarity.scriptInjected ? 'Ya' : 'Belum'}</p>
-                    <p>Runtime ready: {analytics.clarity.runtimeReady ? 'Ya' : 'Belum'}</p>
-                  </div>
-                </div>
+                <AnalyticsProviderCard
+                  name="Google Analytics"
+                  id={analytics.ga.measurementId}
+                  configured={analytics.ga.configured}
+                  scriptInjected={analytics.ga.scriptInjected}
+                  runtimeReady={analytics.ga.runtimeReady}
+                />
+                <AnalyticsProviderCard
+                  name="Microsoft Clarity"
+                  id={analytics.clarity.projectId}
+                  configured={analytics.clarity.configured}
+                  scriptInjected={analytics.clarity.scriptInjected}
+                  runtimeReady={analytics.clarity.runtimeReady}
+                />
               </div>
               <p className="mt-4 text-xs text-slate-500">
                 Perubahan `VITE_GA_MEASUREMENT_ID` atau `VITE_CLARITY_PROJECT_ID` hanya terbaca saat frontend dibuild ulang. Setelah env diubah di service KaffePOS Web, frontend harus diredeploy.

@@ -4,11 +4,24 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ADMIN_EMAILS, isAdminEmail } from '@/lib/admin';
 import { fRp } from '@/utils/format';
 
+export function AdminAccessDenied({ description, whitelistLabel }: { description: string; whitelistLabel: string }) {
+  return (
+    <div className="min-h-[100dvh] bg-slate-100 px-4 py-12">
+      <div className="mx-auto max-w-xl rounded-3xl border border-red-200 bg-white p-8 text-center shadow-sm">
+        <p className="text-sm font-black tracking-[0.2em] text-red-500">Akses Ditolak</p>
+        <h1 className="mt-3 text-2xl font-black text-slate-900">Halaman ini khusus admin.</h1>
+        <p className="mt-3 text-sm text-slate-500">{description}</p>
+        <p className="mt-4 text-xs text-slate-400">{whitelistLabel}: {ADMIN_EMAILS.join(', ')}</p>
+      </div>
+    </div>
+  );
+}
+
 export function AdminGuard({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   if (!user) return <Navigate to="/login" replace />;
   if (!isAdminEmail(user.email)) {
-    return <div className="min-h-[100dvh] bg-slate-100 px-4 py-12"><div className="mx-auto max-w-xl rounded-3xl border border-red-200 bg-white p-8 text-center shadow-sm"><p className="text-sm font-black tracking-[0.2em] text-red-500">Akses Ditolak</p><h1 className="mt-3 text-2xl font-black text-slate-900">Halaman ini khusus admin.</h1><p className="mt-3 text-sm text-slate-500">Email kamu belum ada di whitelist admin.</p><p className="mt-4 text-xs text-slate-400">Whitelist: {ADMIN_EMAILS.join(', ')}</p></div></div>;
+    return <AdminAccessDenied description="Email kamu belum ada di whitelist admin." whitelistLabel="Whitelist" />;
   }
   return <>{children}</>;
 }

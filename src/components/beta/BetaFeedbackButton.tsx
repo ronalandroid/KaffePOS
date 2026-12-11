@@ -59,6 +59,7 @@ export default function BetaFeedbackButton({ storeId, toast, hideTrigger = false
   });
 
   useEffect(() => {
+    let cancelled = false;
     const flushQueue = async () => {
       if (!navigator.onLine) return;
       const queue = readQueue();
@@ -77,6 +78,7 @@ export default function BetaFeedbackButton({ storeId, toast, hideTrigger = false
         }
       }
       writeQueue(remaining);
+      if (cancelled) return;
       setQueuedCount(remaining.length);
       if (remaining.length < queue.length) {
         toast.showToast('Feedback beta offline berhasil disinkronkan.', 'success');
@@ -85,7 +87,10 @@ export default function BetaFeedbackButton({ storeId, toast, hideTrigger = false
 
     void flushQueue();
     window.addEventListener('online', flushQueue);
-    return () => window.removeEventListener('online', flushQueue);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', flushQueue);
+    };
   }, [toast]);
 
   const handleSubmit = async () => {
@@ -223,7 +228,7 @@ export default function BetaFeedbackButton({ storeId, toast, hideTrigger = false
                       key={value}
                       type="button"
                       onClick={() => setRating(value)}
-                      className={`flex h-11 w-11 items-center justify-center rounded-2xl border transition-all ${
+                      className={`flex h-11 w-11 items-center justify-center rounded-2xl border transition-colors ${
                         value <= rating
                           ? 'border-orange-100 bg-orange-50 text-[#FF6A00]'
                           : 'border-slate-100 bg-white text-slate-300 hover:bg-slate-50'
@@ -241,7 +246,7 @@ export default function BetaFeedbackButton({ storeId, toast, hideTrigger = false
                 <select
                   value={category}
                   onChange={(event) => setCategory(event.target.value as 'Bug' | 'Saran' | 'Fitur Baru' | 'Lainnya')}
-                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                 >
                   <option>Bug</option>
                   <option>Saran</option>
@@ -258,7 +263,7 @@ export default function BetaFeedbackButton({ storeId, toast, hideTrigger = false
                   rows={4}
                   maxLength={2400}
                   placeholder="Ceritakan bug, ide fitur, atau bagian yang terasa membingungkan..."
-                  className="min-h-[112px] w-full resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                  className="min-h-[112px] w-full resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                 />
               </label>
 
