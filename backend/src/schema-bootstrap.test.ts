@@ -5,6 +5,8 @@ import {
   NOTIFICATION_TYPES,
   SCHEMA_BOOTSTRAP_LOCK_TIMEOUT,
   bootstrapAllSchemas,
+  bootstrapAuthSchema,
+  ensureNotificationTypeConstraint,
   schemaBootstrapChecksum,
 } from './schema-bootstrap';
 
@@ -15,7 +17,13 @@ const migrationSource = readFileSync(
   'utf8',
 );
 
-function fakePool(options: { storedChecksum?: string; failWith?: Array<{ code: string }> } = {}) {
+function fakePool(
+  options: {
+    storedChecksum?: string;
+    failWith?: Array<{ code: string }>;
+    constraint?: { tableExists: boolean; definition: string | null };
+  } = {},
+) {
   const queries: string[] = [];
   const failures = [...(options.failWith ?? [])];
   const client = {
@@ -23,6 +31,11 @@ function fakePool(options: { storedChecksum?: string; failWith?: Array<{ code: s
       queries.push(sql);
       if (sql.includes('select checksum from public.schema_bootstrap_state')) {
         return { rows: options.storedChecksum ? [{ checksum: options.storedChecksum }] : [] };
+      }
+      if (sql.includes('pg_get_constraintdef') && options.constraint) {
+        return {
+          rows: [{ table_exists: options.constraint.tableExists, definition: options.constraint.definition }],
+        };
       }
       if (sql.includes('alter table public.profiles') && failures.length > 0) {
         throw Object.assign(new Error('lock timeout'), failures.shift());
@@ -47,7 +60,9 @@ describe('notifications type constraint', () => {
   });
 
   it('no longer drops and re-adds CHECK constraints on every boot', () => {
-    expect(bootstrapSource).not.toContain('drop constraint if exists notifications_type_check');
+    // The only drop lives in ensureNotificationTypeConstraint, which runs it solely when the
+    // stored definition is missing a type (covered by the self-healing tests below).
+    expect(bootstrapAuthSchema.toString()).not.toContain('drop constraint if exists notifications_type_check');
     expect(bootstrapSource).not.toContain('drop constraint if exists transaction_inventory_audit_action_check');
   });
 });
@@ -93,5 +108,47 @@ describe('bootstrapAllSchemas', () => {
     await expect(bootstrapAllSchemas(failing.pool, async () => undefined)).rejects.toMatchObject({ code: '55P03' });
     expect(failing.queries.some((sql) => sql.includes('insert into public.schema_bootstrap_state'))).toBe(false);
     expect(failing.client.release).toHaveBeenCalledTimes(1);
+  });
+});
+
+const FULL_DEFINITION = `CHECK ((type = ANY (ARRAY[${NOTIFICATION_TYPES.map((t) => `'${t}'::text`).join(', ')}])))`;
+const PRE_LOYALTY_DEFINITION = FULL_DEFINITION.replace(", 'loyalty'::text", '');
+
+describe('notifications type constraint self-healing', () => {
+  it('repairs a constraint without loyalty even when the checksum matches (rollback then roll forward)', async () => {
+    const { pool, queries } = fakePool({
+      storedChecksum: schemaBootstrapChecksum(),
+      constraint: { tableExists: true, definition: PRE_LOYALTY_DEFINITION },
+    });
+    await expect(bootstrapAllSchemas(pool, async () => undefined)).resolves.toEqual({ skipped: true });
+    const repair = queries.find((sql) => sql.includes('add constraint notifications_type_check'));
+    expect(repair).toContain("'loyalty'");
+    expect(repair).toContain('not valid');
+    expect(queries.some((sql) => sql.includes('validate constraint notifications_type_check'))).toBe(true);
+    // Only the notifications constraint is touched; the rest of the bootstrap stays skipped.
+    expect(queries.filter((sql) => /alter table/i.test(sql))).toHaveLength(2);
+  });
+
+  it('does no DDL when the constraint already allows every type', async () => {
+    const { pool, queries } = fakePool({
+      storedChecksum: schemaBootstrapChecksum(),
+      constraint: { tableExists: true, definition: FULL_DEFINITION },
+    });
+    await bootstrapAllSchemas(pool, async () => undefined);
+    expect(queries.some((sql) => /alter table/i.test(sql))).toBe(false);
+  });
+
+  it('adds the constraint when it is missing and leaves a missing table alone', async () => {
+    const missing = fakePool({ constraint: { tableExists: true, definition: null } });
+    await expect(ensureNotificationTypeConstraint(missing.client)).resolves.toEqual({ repaired: true });
+
+    const noTable = fakePool({ constraint: { tableExists: false, definition: null } });
+    await expect(ensureNotificationTypeConstraint(noTable.client)).resolves.toEqual({ repaired: false });
+    expect(noTable.queries.some((sql) => /alter table/i.test(sql))).toBe(false);
+  });
+
+  it('names the real loyalty migration file in comments', () => {
+    expect(bootstrapSource).not.toContain('20261211_0001');
+    expect(bootstrapSource).toContain('20261211_0901');
   });
 });
