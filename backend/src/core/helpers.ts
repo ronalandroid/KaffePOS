@@ -722,6 +722,7 @@ export const cashRegisterColumns = `
 
 export const transactionColumns = `
   id,
+  order_number,
   store_id,
   date,
   items,
