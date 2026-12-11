@@ -20,6 +20,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { AuthMode, getAuthModeFromLocation, getAuthPathForMode } from '@/utils/authFlow';
 import { getPasswordResetParams } from '@/utils/authFlow';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
+import { clearVerificationFlowToken } from '@/lib/verificationFlow';
 import { LOGO_ICON, brandHighlights } from './authContent';
 import { AuthPreviewStage, AuthMobilePreviewStrip } from './AuthPreviewPanels';
 export default function AuthPage() {
@@ -235,6 +236,7 @@ export default function AuthPage() {
     setResendCooldown(0);
     localStorage.removeItem('kaffepos_registered_email');
     sessionStorage.removeItem('kaffepos_registered_email');
+    clearVerificationFlowToken();
   }, []);
 
   const submit = async () => {

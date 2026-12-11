@@ -11,7 +11,20 @@ describe('marketing copy only claims what the web app does', () => {
     const printer = FEATURES.find((feature) => feature.title === 'Printer thermal');
     const bullets = (printer?.bullets ?? []).join(' ');
     expect(bullets).not.toMatch(/tersambung ulang|reconnect/i);
-    expect(bullets).toContain('struk dicetak lewat browser');
+  });
+
+  it('printer bullets promise no browser print fallback', () => {
+    // Receipts are printed from PrintActionSheet (Bluetooth, USB, WhatsApp). Nothing there falls
+    // back to browser printing, and usePrinter.print() is never called. The sheet does show a
+    // preview of the receipt before any of those actions.
+    const printer = FEATURES.find((feature) => feature.title === 'Printer thermal');
+    const bullets = printer?.bullets ?? [];
+    expect(bullets).toContain('Pratinjau struk di layar sebelum dibagikan');
+    expect(bullets.join(' ')).not.toMatch(/lewat browser|printer Bluetooth gagal|cetak cadangan|fallback/i);
+
+    const sheet = read('src/components/pos/PrintActionSheet.tsx');
+    expect(sheet).toContain('aria-label="Preview struk"');
+    expect(sheet).not.toMatch(/printReceiptBrowser|smartPrint|window\.print/);
   });
 
   it('auth preview shows no uptime or sync percentage', () => {

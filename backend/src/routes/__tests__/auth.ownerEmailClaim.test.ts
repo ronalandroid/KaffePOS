@@ -105,7 +105,11 @@ describe('owner sign-up for an email held by an unverified cashier login', () =>
     expect(error).toBeUndefined();
     expect(res.statusCode).toBe(201);
     expect(res.body).toMatchObject({ verificationToken: CLAIM_TOKEN });
-    expect(sqlCalls().some((sql) => sql.includes('insert into public.pending_owner_email_claims'))).toBe(true);
+    const flowInsert = client.query.mock.calls.find(([sql]) => String(sql).includes('insert into public.email_verification_flows'));
+    // The password chosen on this sign-up is stored on its own flow (keyed by the token hash).
+    expect(flowInsert?.[1]?.slice(0, 5)).toEqual([sha(CLAIM_TOKEN), EMAIL, 'owner_claim', 'hashed_password-pemilik', 'Kedai Pemilik']);
+    // Other sign-ups for this email keep their codes.
+    expect(sqlCalls().some((sql) => sql.includes('update public.email_verification_codes'))).toBe(false);
     // The cashier's login and profile are not touched before the code is confirmed.
     expect(sqlCalls().some((sql) => sql.includes('insert into public.app_auth_credentials'))).toBe(false);
     expect(sqlCalls().some((sql) => sql.includes('update public.profiles'))).toBe(false);
@@ -118,8 +122,8 @@ describe('owner sign-up for an email held by an unverified cashier login', () =>
   it('confirming the owner sign-up code moves the email to a new verified owner account', async () => {
     client.query.mockImplementation(async (sql: string) => {
       if (sql.includes('from public.email_verification_codes')) return { rows: [{ id: 'code-1', purpose: 'owner_claim' }] };
-      if (sql.includes('from public.pending_owner_email_claims')) {
-        return { rows: [{ email: EMAIL, password_hash: 'hashed_password-pemilik', display_name: 'Kedai Pemilik' }] };
+      if (sql.includes('select email, purpose, password_hash')) {
+        return { rows: [{ email: EMAIL, purpose: 'owner_claim', password_hash: 'hashed_password-pemilik', display_name: 'Kedai Pemilik', expires_at: new Date(Date.now() + 60_000) }] };
       }
       if (sql.includes('from public.app_auth_credentials c')) {
         return { rows: [{ user_id: CASHIER_ID, email_verified_at: null, role: 'cashier', display_name: 'Rina' }] };
@@ -162,8 +166,8 @@ describe('owner sign-up for an email held by an unverified cashier login', () =>
   it('refuses the owner sign-up once the cashier has verified the email', async () => {
     client.query.mockImplementation(async (sql: string) => {
       if (sql.includes('from public.email_verification_codes')) return { rows: [{ id: 'code-1', purpose: 'owner_claim' }] };
-      if (sql.includes('from public.pending_owner_email_claims')) {
-        return { rows: [{ email: EMAIL, password_hash: 'hashed_x', display_name: 'Kedai Pemilik' }] };
+      if (sql.includes('select email, purpose, password_hash')) {
+        return { rows: [{ email: EMAIL, purpose: 'owner_claim', password_hash: 'hashed_x', display_name: 'Kedai Pemilik', expires_at: new Date(Date.now() + 60_000) }] };
       }
       if (sql.includes('from public.app_auth_credentials c')) {
         return { rows: [{ user_id: CASHIER_ID, email_verified_at: new Date().toISOString(), role: 'cashier' }] };
@@ -179,6 +183,9 @@ describe('owner sign-up for an email held by an unverified cashier login', () =>
   it('a cashier confirming the login code verifies the cashier login and gets no owner welcome email', async () => {
     client.query.mockImplementation(async (sql: string) => {
       if (sql.includes('from public.email_verification_codes')) return { rows: [{ id: 'code-1', purpose: 'signup' }] };
+      if (sql.includes('select email, purpose, password_hash')) {
+        return { rows: [{ email: EMAIL, purpose: 'signup', password_hash: null, display_name: null, expires_at: new Date(Date.now() + 60_000) }] };
+      }
       if (sql.includes('update public.app_auth_credentials')) return { rows: [{ user_id: CASHIER_ID }] };
       if (sql.includes('select display_name, role')) return { rows: [{ display_name: 'Rina', role: 'cashier' }] };
       return { rows: [] };
@@ -186,19 +193,33 @@ describe('owner sign-up for an email held by an unverified cashier login', () =>
 
     const { error } = await run('/api/auth/verification/confirm', { email: EMAIL, code: '123456', flowToken: LOGIN_TOKEN, intent: 'login' });
     expect(error).toBeUndefined();
-    expect(sqlCalls().some((sql) => sql.includes('delete from public.pending_owner_email_claims'))).toBe(true);
+    // Other open flows for this email (a pending owner sign-up) are closed.
+    expect(sqlCalls().some((sql) => sql.includes('delete from public.email_verification_flows'))).toBe(true);
+    // A flow started from the login screen carries no password, so the cashier password stays.
+    const verify = client.query.mock.calls.find(([sql]) => String(sql).includes('update public.app_auth_credentials'));
+    expect(String(verify?.[0])).toContain('coalesce($2, password_hash)');
+    expect(verify?.[1]).toEqual([EMAIL, null]);
     expect(sendWelcomeEmail).not.toHaveBeenCalled();
   });
 
   it('resend after a sign-up sends a new owner sign-up code, and from login the login code', async () => {
-    client.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('from public.pending_owner_email_claims')) return { rows: [{ email: EMAIL, display_name: 'Kedai Pemilik' }] };
+    client.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('select email, purpose, password_hash')) {
+        return {
+          rows: params?.[0] === sha(CLAIM_TOKEN)
+            ? [{ email: EMAIL, purpose: 'owner_claim', password_hash: 'hashed_x', display_name: 'Kedai Pemilik', expires_at: new Date(Date.now() + 60_000) }]
+            : [],
+        };
+      }
       if (sql.includes('from public.app_auth_credentials c')) return { rows: [{ user_id: CASHIER_ID, email_verified_at: null, display_name: 'Rina' }] };
       return { rows: [] };
     });
 
-    const claim = await run('/api/auth/verification/resend', { email: EMAIL, intent: 'register' });
+    const claim = await run('/api/auth/verification/resend', { email: EMAIL, intent: 'register', flowToken: CLAIM_TOKEN });
     expect(vi.mocked(createEmailCode).mock.calls.at(-1)?.[2]).toBe('owner_claim');
+    // The same flow gets the new code.
+    expect(vi.mocked(createEmailCode).mock.calls.at(-1)?.[3]).toBe(CLAIM_TOKEN);
+    expect(sendOwnerClaimOtpEmail).toHaveBeenCalledWith(EMAIL, expect.any(String), 'Kedai Pemilik');
     expect(claim.res.body).toMatchObject({ verificationToken: CLAIM_TOKEN });
     expect(sendOwnerClaimOtpEmail).toHaveBeenCalledTimes(1);
 
@@ -238,7 +259,7 @@ describe('owner sign-up for an email held by an unverified cashier login', () =>
     // does not match, so nothing moves.
     const { error } = await run('/api/auth/verification/confirm', { email: EMAIL, code: '654321', flowToken: LOGIN_TOKEN, intent: 'register' });
     expect(error).toMatchObject({ status: 400 });
-    expect(sqlCalls().some((sql) => sql.includes('from public.pending_owner_email_claims'))).toBe(false);
+    expect(sqlCalls().some((sql) => sql.includes('from public.email_verification_flows'))).toBe(false);
 
     // Without a token the request is refused before any code is looked up.
     client.query.mockClear();

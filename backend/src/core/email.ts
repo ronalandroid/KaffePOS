@@ -27,11 +27,16 @@ export function hashEmailCodeFlowToken(token: string) {
  * Stores a new 6-digit code. Each code is bound to the flow that asked for it: the caller gets
  * an opaque flowToken (only its hash is stored) and confirming the code needs that token back.
  * A code typed into a different screen or browser than the one that requested it is refused.
+ * Pass the token of an existing flow to send a new code for that same flow.
  */
-export async function createEmailCode(client: PoolClient, email: string, purpose: EmailCodePurpose) {
+export async function createEmailCode(
+  client: PoolClient,
+  email: string,
+  purpose: EmailCodePurpose,
+  flowToken: string = randomBytes(32).toString('base64url'),
+) {
   const code = generateOtpCode();
   const expiresAt = addMinutes(new Date(), env.EMAIL_CODE_TTL_MINUTES).toISOString();
-  const flowToken = randomBytes(32).toString('base64url');
 
   await client.query(
     `
