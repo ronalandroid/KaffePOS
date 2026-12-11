@@ -1,3 +1,5 @@
+import { isDemoViewOnlyError } from '@/lib/demoAccount';
+
 export type OfflineOperationType =
   | 'transaction.create'
   | 'loyalty.stamp.create'
@@ -258,6 +260,23 @@ export async function enqueueOfflineOperation(
   return item;
 }
 
+/**
+ * Moves a write that the server refused into the outbox as failed or "Perlu dicek", so it
+ * stays on the device and shows in the sync center instead of being deleted.
+ */
+export async function parkOfflineOperation(
+  storeId: string,
+  input: {
+    operation: OfflineOperationType;
+    payload: Record<string, unknown>;
+    idempotencyKey: string;
+  },
+  error: unknown,
+): Promise<OfflineOutboxItem | null> {
+  const item = await enqueueOfflineOperation(storeId, input);
+  return markOfflineOperationFailed(storeId, item.id, error);
+}
+
 export async function markOfflineOperationFailed(storeId: string, itemId: string, error: unknown): Promise<OfflineOutboxItem | null> {
   const items = await readOfflineOutbox(storeId);
   const current = items.find((item) => item.id === itemId);
@@ -364,12 +383,18 @@ async function setItemStatus(storeId: string, itemId: string, status: OfflineSyn
   });
 }
 
-function isConflictError(error: unknown) {
+/**
+ * Errors that give the same answer on every automatic retry. The item is parked as
+ * "Perlu dicek": it stays on the device and in the sync center until the user taps
+ * Ulangi or Tandai Dicek. Everything else is marked failed and retried on the next sync,
+ * because states such as an inactive cashier or a CORS error can clear by themselves.
+ */
+export function isConflictError(error: unknown) {
   if (!error || typeof error !== 'object') return false;
   const maybeStatus = (error as { status?: unknown }).status;
-  // A sale held back by the free plan limit will fail the same way on every automatic
-  // retry. Park it as "Perlu dicek" so it stays on the device and in front of the owner
-  // until they upgrade and tap Ulangi.
+  // A sale held back by the free plan limit, or any write from the view-only demo.
   if ((error as { code?: unknown }).code === 'PLAN_LIMIT_REACHED') return true;
-  return maybeStatus === 409 || maybeStatus === 412;
+  if (isDemoViewOnlyError(error)) return true;
+  // Validation refusals and duplicates: the data itself has to change.
+  return maybeStatus === 400 || maybeStatus === 409 || maybeStatus === 412 || maybeStatus === 422;
 }

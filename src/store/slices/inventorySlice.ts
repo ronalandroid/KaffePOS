@@ -19,12 +19,14 @@ import { markInserted } from '../dedupe';
 import { addPendingWrite, isRetryableSyncError } from '../sync';
 import { clearRestockId, getRestockId } from '../pendingRestock';
 import { initialState } from '../defaults';
+import { assertDemoWriteAllowed, blockDemoWrite } from '@/lib/demoAccount';
 
 export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   inventory:       initialState.inventory,
   unitConversions: initialState.unitConversions,
 
   saveInventoryItem: async (item) => {
+    assertDemoWriteAllowed();
     const { storeId, inventory } = get();
     if (!storeId) throw new Error('Store belum dimuat');
 
@@ -234,6 +236,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   },
 
   adjustInventoryStock: async ({ inventoryId, countedStock, reason, note }) => {
+    assertDemoWriteAllowed();
     const { storeId, inventory, isOnline } = get();
     if (!storeId) throw new Error('Store belum dimuat.');
     if (!isOnline) {
@@ -262,6 +265,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   deleteInventoryItem: async (id) => {
     const { storeId } = get();
     if (!storeId) return;
+    if (blockDemoWrite()) return;
     try {
       set(s => ({ inventory: s.inventory.filter(i => i.id !== id) }));
       persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
@@ -278,6 +282,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   },
 
   saveStockUnitConversion: async (conversion) => {
+    assertDemoWriteAllowed();
     const { storeId } = get();
     if (!storeId) throw new Error('Store belum dimuat.');
     if (conversion.ratio <= 0) throw new Error('Rasio konversi harus lebih dari 0.');
@@ -344,6 +349,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   deleteStockUnitConversion: async (id) => {
     const { storeId } = get();
     if (!storeId) return;
+    if (blockDemoWrite()) return;
     const existing = get().unitConversions.find((entry) => entry.id === id);
     set(s => ({ unitConversions: s.unitConversions.filter(entry => entry.id !== id) }));
     persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister, get().unitConversions);
@@ -359,6 +365,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   },
 
   commitStockBulkImportRows: async (mode, rows) => {
+    assertDemoWriteAllowed();
     const { storeId, isOnline } = get();
     if (!storeId) throw new Error('Store belum dimuat.');
     if (!isOnline) {
