@@ -35,6 +35,18 @@ describe('user-facing error messages', () => {
     );
   });
 
+  it('keeps actionable 403 messages and hides other 403 wording', () => {
+    expect(normalizeUserFacingError({ message: 'Masukkan kode MFA admin untuk sesi ini.', status: 403 })).toBe(
+      'Masukkan kode MFA admin untuk sesi ini.',
+    );
+    expect(normalizeUserFacingError({ message: 'Akun demo hanya untuk dilihat. Daftar akun gratis untuk mencoba fitur ini.', status: 403 })).toBe(
+      'Akun demo hanya untuk dilihat. Daftar akun gratis untuk mencoba fitur ini.',
+    );
+    expect(normalizeUserFacingError({ message: 'Role cashier tidak punya can_manage_users.', status: 403 })).toBe(
+      'Akses akun ini tidak diizinkan untuk tindakan tersebut.',
+    );
+  });
+
   it('preserves safe invalid-credential messages on login 401 responses', () => {
     expect(normalizeUserFacingError({ message: 'Email atau password salah.', status: 401 })).toBe(
       'Email atau password salah.',

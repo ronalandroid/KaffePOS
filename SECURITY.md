@@ -12,7 +12,7 @@ undo the exposure.
 | Leaked value | Used by code? | Action |
 | --- | --- | --- |
 | `DB_PASSWORD` | ✅ yes | Change the Postgres role password; update `DATABASE_URL`. **See the ⚠️ note below first.** |
-| `STAGING_REPAIR_TOKEN` | ✅ yes (`routes/staging.ts`) | Regenerate: `openssl rand -hex 32`. |
+| `STAGING_REPAIR_TOKEN` | ✅ yes (`routes/staging.ts`) | Treat the leaked value as compromised. Remove it from the live API in Coolify. The repair route now only exists when `NODE_ENV=staging` and `STAGING_REPAIR_ENABLED=true`, so never set that flag on the customer-facing API. If a disposable staging deployment needs it, set a new token there (`openssl rand -hex 32`). |
 | `JWT_SECRET` | ❌ no refs | Dead config — auth uses opaque DB sessions, not JWT. No rotation needed; just stop setting it. |
 | `SESSION_SECRET` | ❌ no refs | Dead config. No rotation needed. |
 | `ENCRYPTION_KEY` | ❌ no refs | Dead — the code reads `PII_ENCRYPTION_KEY`, not `ENCRYPTION_KEY`. No rotation needed. |

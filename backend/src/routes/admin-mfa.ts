@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { pool, withTransaction, ApiError, authenticate, requireAdmin, log } from '../core';
+import { pool, withTransaction, ApiError, authenticate, requireAdmin, log, createRateLimiter, type PoolClient } from '../core';
 import {
   createTotpSecret,
   getTotpUri,
@@ -21,6 +21,24 @@ const mfaSetupSchema = z.object({
 const mfaVerifySchema = z.object({
   token: z.string().trim().min(6),
 });
+
+// Each code check is a guess against a 6-digit TOTP, so limit attempts per admin account.
+const adminMfaCodeRateLimiter = createRateLimiter({
+  name: 'admin-mfa-code',
+  max: 10,
+  windowMs: 15 * 60 * 1000,
+  key: (req) => req.authUser?.id ?? '',
+  message: 'Terlalu banyak percobaan kode MFA. Tunggu 15 menit lalu coba lagi.',
+});
+
+/** Admin routes only open for a session after its TOTP or backup code was checked here. */
+async function markSessionMfaVerified(client: PoolClient, sessionId: string | undefined, userId: string) {
+  if (!sessionId) throw new ApiError(401, 'Sesi tidak valid atau sudah kedaluwarsa.');
+  await client.query(
+    'update public.app_auth_sessions set mfa_verified_at = now() where id = $1 and user_id = $2 and revoked_at is null',
+    [sessionId, userId],
+  );
+}
 
 router.get('/api/admin/mfa/status', authenticate, requireAdmin, async (req, res, next) => {
   try {
@@ -47,14 +65,21 @@ router.post('/api/admin/mfa/setup/start', authenticate, requireAdmin, async (req
     const otpauthUrl = getTotpUri(email, secret);
     const qrCodeDataUrl = createQrCodeDataUrl(otpauthUrl);
 
-    await pool.query(
+    // Never replace an active secret: with only the password, an attacker could otherwise swap
+    // in their own authenticator. Turning MFA off (which needs a current code) comes first.
+    const upsert = await pool.query(
       `
         insert into public.admin_mfa_settings (user_id, secret)
         values ($1, $2)
         on conflict (user_id) do update set secret = excluded.secret, updated_at = now()
+        where public.admin_mfa_settings.enabled_at is null
+        returning user_id
       `,
       [req.authUser!.id, secret],
     );
+    if (!upsert.rows[0]) {
+      throw new ApiError(409, 'MFA sudah aktif. Matikan MFA dengan kode yang berlaku sebelum memasang aplikasi autentikator baru.');
+    }
 
     log('info', 'admin.mfa_setup_started', { userId: req.authUser!.id, email });
 
@@ -68,7 +93,7 @@ router.post('/api/admin/mfa/setup/start', authenticate, requireAdmin, async (req
   }
 });
 
-router.post('/api/admin/mfa/setup/verify', authenticate, requireAdmin, async (req, res, next) => {
+router.post('/api/admin/mfa/setup/verify', authenticate, requireAdmin, adminMfaCodeRateLimiter, async (req, res, next) => {
   try {
     const payload = mfaSetupSchema.parse(req.body);
     await ensureMfaTables();
@@ -92,6 +117,7 @@ router.post('/api/admin/mfa/setup/verify', authenticate, requireAdmin, async (re
         'update public.admin_mfa_settings set enabled_at = now(), backup_code_hashes = $2, updated_at = now() where user_id = $1',
         [req.authUser!.id, backupCodeHashes],
       );
+      await markSessionMfaVerified(client, req.authSession?.id, req.authUser!.id);
 
       return { backupCodes };
     });
@@ -113,7 +139,7 @@ router.post('/api/admin/mfa/setup/verify', authenticate, requireAdmin, async (re
   }
 });
 
-router.post('/api/admin/mfa/verify', authenticate, requireAdmin, async (req, res, next) => {
+router.post('/api/admin/mfa/verify', authenticate, requireAdmin, adminMfaCodeRateLimiter, async (req, res, next) => {
   try {
     const payload = mfaVerifySchema.parse(req.body);
     await ensureMfaTables();
@@ -129,7 +155,10 @@ router.post('/api/admin/mfa/verify', authenticate, requireAdmin, async (req, res
       const secret = mfaResult.rows[0].secret as string;
       const backupCodeHashes = (mfaResult.rows[0].backup_code_hashes as string[]) ?? [];
 
-      if (verifyTotp(secret, payload.token)) return { verified: true, usedBackupCode: false };
+      if (verifyTotp(secret, payload.token)) {
+        await markSessionMfaVerified(client, req.authSession?.id, req.authUser!.id);
+        return { verified: true, usedBackupCode: false };
+      }
 
       const inputHash = hashBackupCode(payload.token);
       const backupIndex = backupCodeHashes.indexOf(inputHash);
@@ -139,6 +168,7 @@ router.post('/api/admin/mfa/verify', authenticate, requireAdmin, async (req, res
           'update public.admin_mfa_settings set backup_code_hashes = $2, updated_at = now() where user_id = $1',
           [req.authUser!.id, updatedHashes],
         );
+        await markSessionMfaVerified(client, req.authSession?.id, req.authUser!.id);
         return { verified: true, usedBackupCode: true, backupCodesRemaining: updatedHashes.length };
       }
 
@@ -157,7 +187,7 @@ router.post('/api/admin/mfa/verify', authenticate, requireAdmin, async (req, res
   }
 });
 
-router.post('/api/admin/mfa/disable', authenticate, requireAdmin, async (req, res, next) => {
+router.post('/api/admin/mfa/disable', authenticate, requireAdmin, adminMfaCodeRateLimiter, async (req, res, next) => {
   try {
     const payload = mfaVerifySchema.parse(req.body);
     await ensureMfaTables();
@@ -190,7 +220,7 @@ router.post('/api/admin/mfa/disable', authenticate, requireAdmin, async (req, re
   }
 });
 
-router.post('/api/admin/mfa/backup-codes/regenerate', authenticate, requireAdmin, async (req, res, next) => {
+router.post('/api/admin/mfa/backup-codes/regenerate', authenticate, requireAdmin, adminMfaCodeRateLimiter, async (req, res, next) => {
   try {
     const payload = mfaVerifySchema.parse(req.body);
     await ensureMfaTables();

@@ -636,6 +636,12 @@ export const getEnhancedAiInsights = (storeId: string, options?: { refresh?: boo
     `/api/ai-insights?storeId=${encodeURIComponent(storeId)}${options?.refresh ? '&refresh=1' : ''}`,
   );
 
+export const ADMIN_MFA_SESSION_REQUIRED_MESSAGE = 'Masukkan kode MFA admin untuk sesi ini.';
+export const verifyAdminMfa = (token: string) =>
+  apiFetch<{ verified: boolean; usedBackupCode: boolean; backupCodesRemaining?: number }>('/api/admin/mfa/verify', {
+    method: 'POST',
+    json: { token },
+  });
 export const getAdminSubscriptionOverview = () =>
   apiFetch<{ profiles: AdminProfileResponse[]; subscriptions: AdminSubscriptionRecord[]; paymentHistory: AdminPaymentHistoryRecord[] }>('/api/admin/subscriptions/overview');
 export const activateAdminSubscription = (payload: {

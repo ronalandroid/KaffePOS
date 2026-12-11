@@ -120,6 +120,9 @@ export const envSchema = z.object({
   CORS_ORIGIN: z.string().trim().optional(),
   ADMIN_EMAILS: z.string().trim().optional(),
   STAGING_REPAIR_TOKEN: z.string().trim().optional(),
+  // The staging smoke-data repair endpoint resets passwords, so it only exists when this is
+  // explicitly 'true' on a disposable staging deployment. Never set it on the live API.
+  STAGING_REPAIR_ENABLED: z.union([z.literal('true'), z.literal('false')]).optional().default('false'),
   SENTRY_DSN: z.string().trim().optional(),
   SENTRY_ENVIRONMENT: z.string().trim().optional(),
   SENTRY_TRACES_SAMPLE_RATE: z.string().trim().optional(),

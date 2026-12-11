@@ -18,8 +18,10 @@ import {
   pickDefined,
   buildUpdateClause,
   storeColumns,
+  adminEmails,
 } from '../core';
 import { revokeUserSessions } from '../core/session';
+import { assertPlanFeature } from '../lib/planAccess';
 import {
   cashierCreateInputSchema,
   cashierUpdateInputSchema,
@@ -28,6 +30,13 @@ import {
 
 const router = Router();
 const storeIdSchema = z.string().uuid();
+
+/** Cashier logins are created without proof of email ownership, so never for an admin address. */
+export function assertCashierEmailAllowed(email: string) {
+  if (adminEmails.has(email.trim().toLowerCase())) {
+    throw new ApiError(409, 'Email kasir sudah digunakan.');
+  }
+}
 
 router.get('/api/stores', async (req, res, next) => {
   try {
@@ -70,14 +79,27 @@ router.post('/api/stores', requirePermission('can_manage_settings'), async (req,
         ? payload.store_name.trim()
         : `Kedai ${req.authUser!.email?.split('@')[0] || 'Kopi'}`;
 
-    const result = await pool.query(
-      `
-        insert into public.stores (owner_id, store_name)
-        values ($1, $2)
-        returning ${storeColumns}
-      `,
-      [req.authUser!.id, storeName],
-    );
+    const result = await withTransaction(async (client) => {
+      // The first outlet is part of every plan; more outlets need multi_outlet (Signature),
+      // the same rule the app uses. Lock the owner's profile so parallel requests count right.
+      await client.query('select id from public.profiles where id = $1 for update', [req.authUser!.id]);
+      const existingStores = await client.query(
+        'select count(*)::int as total from public.stores where owner_id = $1',
+        [req.authUser!.id],
+      );
+      if (Number(existingStores.rows[0]?.total ?? 0) > 0) {
+        await assertPlanFeature(client, req.authUser!.id, 'multi_outlet');
+      }
+
+      return client.query(
+        `
+          insert into public.stores (owner_id, store_name)
+          values ($1, $2)
+          returning ${storeColumns}
+        `,
+        [req.authUser!.id, storeName],
+      );
+    });
 
     res.status(201).json(normalizeStore(result.rows[0]));
   } catch (error) {
@@ -173,7 +195,10 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
     const payload = cashierCreateInputSchema.parse(req.body);
     const result = await withTransaction(async (client) => {
       await assertStoreOwned(client, payload.storeId, req.authUser!.id);
+      // Cashier accounts are the multi_cashier feature (Signature), as gated in the app.
+      await assertPlanFeature(client, req.authUser!.id, 'multi_cashier');
 
+      assertCashierEmailAllowed(payload.email);
       const existingEmail = await client.query(
         `select user_id from public.app_auth_credentials where email = $1 limit 1`,
         [payload.email],
@@ -278,6 +303,7 @@ router.patch('/api/cashiers/:cashierId', requirePermission('can_manage_users'), 
       }
 
       if (payload.email && payload.email !== existing.rows[0].email) {
+        assertCashierEmailAllowed(payload.email);
         const conflict = await client.query(
           `select user_id from public.app_auth_credentials where email = $1 and user_id <> $2 limit 1`,
           [payload.email, cashierId],

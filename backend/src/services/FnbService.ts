@@ -159,6 +159,7 @@ export class FnbService {
             cashier = excluded.cashier,
             status = 'open',
             updated_at = now()
+          where public.open_bills.store_id = excluded.store_id
           returning *
         `,
         [
@@ -179,6 +180,11 @@ export class FnbService {
           payload.cashier ?? null,
         ],
       );
+      // The bill id comes from the client. When it already belongs to another store the
+      // guarded update skips the row, so treat it as a conflict instead of touching that bill.
+      if (!result.rows[0]) {
+        throw new ApiError(409, 'ID open bill sudah dipakai. Muat ulang daftar open bill lalu simpan lagi.');
+      }
       return result.rows[0];
     });
 

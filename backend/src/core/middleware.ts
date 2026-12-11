@@ -17,6 +17,7 @@ import {
   type UserRole,
 } from '../lib/accessControl';
 import { canCashierLogin, normalizeCashierStatus } from '../lib/cashierManagement';
+import { assertDemoWriteAllowed } from '../lib/demoReadOnly';
 
 export type AuthenticatedUser = {
   id: string;
@@ -59,7 +60,10 @@ export function createOpaqueToken() {
 }
 
 export function isAdminUser(user: AuthenticatedUser | undefined) {
-  const email = user?.email?.trim().toLowerCase();
+  // Owners can create cashier logins for any email they type, so a cashier account must never
+  // become admin just because its email is on the ADMIN_EMAILS list.
+  if (!user || user.role === 'cashier') return false;
+  const email = user.email?.trim().toLowerCase();
   if (!email) return false;
   return adminEmails.has(email);
 }
@@ -126,6 +130,7 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       tokenHash,
       expiresAt: session.expires_at as string,
     };
+    assertDemoWriteAllowed(req);
 
     void pool.query(
       `
@@ -146,6 +151,17 @@ function isAdminMfaExemptPath(path: string) {
   return path.startsWith('/api/admin/mfa/');
 }
 
+/** How long one successful POST /api/admin/mfa/verify unlocks admin routes for a session. */
+export const ADMIN_MFA_SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+export const ADMIN_MFA_SESSION_REQUIRED_MESSAGE = 'Masukkan kode MFA admin untuk sesi ini.';
+
+export function isAdminMfaSessionFresh(mfaVerifiedAt: unknown, now = Date.now()) {
+  if (!mfaVerifiedAt) return false;
+  const verifiedAt = new Date(mfaVerifiedAt as string | Date).getTime();
+  if (!Number.isFinite(verifiedAt)) return false;
+  return now - verifiedAt <= ADMIN_MFA_SESSION_MAX_AGE_MS;
+}
+
 export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   try {
     if (!isAdminUser(req.authUser)) {
@@ -160,9 +176,19 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
     }
 
     if (!isAdminMfaExemptPath(req.path)) {
+      // An enrolled secret is not enough: the code must have been verified in this session.
       const mfaResult = await pool.query(
-        'select enabled_at from public.admin_mfa_settings where user_id = $1 limit 1',
-        [req.authUser!.id],
+        `
+          select m.enabled_at, s.mfa_verified_at
+          from public.admin_mfa_settings m
+          left join public.app_auth_sessions s
+            on s.id = $2
+           and s.user_id = m.user_id
+           and s.revoked_at is null
+          where m.user_id = $1
+          limit 1
+        `,
+        [req.authUser!.id, req.authSession?.id ?? null],
       ).catch((error) => {
         log('warn', 'admin.mfa_check_failed', { error: serializeError(error), userId: req.authUser?.id ?? null });
         return { rows: [] };
@@ -176,6 +202,17 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
           details: { method: req.method, path: req.originalUrl },
         });
         next(new ApiError(403, 'Admin MFA wajib diaktifkan.'));
+        return;
+      }
+
+      if (!isAdminMfaSessionFresh(mfaResult.rows[0]?.mfa_verified_at)) {
+        await writeAuditLog({
+          userId: req.authUser!.id,
+          action: 'admin.mfa_session_required',
+          ip: getClientIp(req),
+          details: { method: req.method, path: req.originalUrl },
+        });
+        next(new ApiError(403, ADMIN_MFA_SESSION_REQUIRED_MESSAGE));
         return;
       }
     }
