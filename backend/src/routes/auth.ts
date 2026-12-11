@@ -44,6 +44,7 @@ import {
 } from '../core/email';
 import { handleReferralRegistration } from '../lib/affiliateWebhookHelper';
 import { writeAuditLog } from '../lib/auditLog';
+import { applySignupFlowData } from '../lib/signupFlowData';
 import { assertLoginNotLocked, clearFailedLogin, recordFailedLogin } from '../lib/loginLockout';
 import { getClientIp } from '../lib/clientIp';
 import {
@@ -53,7 +54,9 @@ import {
 } from '../lib/ownerEmailClaim';
 import {
   closeVerificationFlows,
+  countRecentLoginFlows,
   findVerificationFlow,
+  LOGIN_FLOW_LIMIT,
   reissueVerificationFlowCode,
   startVerificationFlow,
   VERIFICATION_FLOW_TTL_MINUTES,
@@ -166,6 +169,14 @@ const verifyEmailSchema = z.object({
   intent: z.enum(['register', 'login']).optional(),
 });
 
+/** The referral code of a sign-up request (cookie or ?ref=), or null. */
+function readReferralCode(req: Request) {
+  const raw: unknown = req.cookies?.kpos_ref || req.query?.ref;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed && trimmed.length <= 100 ? trimmed : null;
+}
+
 const CODE_INVALID_MESSAGE = 'Kode verifikasi salah atau sudah kedaluwarsa. Tekan Kirim Ulang, lalu masukkan kode terbaru dari email.';
 
 async function sendVerificationCodeEmail(
@@ -214,6 +225,8 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
   try {
     const payload = authRegisterSchema.parse(req.body);
     const email = normalizeEmail(payload.email);
+    // Kept on this sign-up's flow too: a confirmed flow resets the referral to its own.
+    const referralCode = readReferralCode(req);
 
     const result = await withTransaction(async (client) => {
       const existingCredential = await client.query(
@@ -238,7 +251,7 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         // An owner typed this email in as a cashier login that was never verified. Leave that
         // login alone; the email moves to this new owner account only after the code sent to
         // the inbox is confirmed.
-        const claimCode = await startOwnerEmailClaim(client, { email, passwordHash, displayName });
+        const claimCode = await startOwnerEmailClaim(client, { email, passwordHash, displayName, referralCode });
         return {
           userId: null,
           email,
@@ -317,6 +330,7 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         purpose: 'signup',
         passwordHash,
         displayName,
+        referralCode,
       });
       const profileResult = await client.query(
         `select display_name from public.profiles where id = $1 limit 1`,
@@ -337,7 +351,6 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
     await sendVerificationCodeEmail(result.purpose, result.email, result.code, result.storeName);
 
     // Track referral registration if referral code exists
-    const referralCode = req.cookies?.kpos_ref || req.query?.ref as string;
     if (referralCode && result.userId) {
       await handleReferralRegistration(pool, result.userId, referralCode);
     }
@@ -410,6 +423,12 @@ router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, r
 
       const row = credential.rows[0];
       if (!row || row.email_verified_at) {
+        return null;
+      }
+
+      // A screen that already has a login flow sends its token (handled above). Without one, only
+      // a few new flows per email are started; after that the answer is the same, with no email.
+      if (await countRecentLoginFlows(client, email) >= LOGIN_FLOW_LIMIT) {
         return null;
       }
 
@@ -504,6 +523,8 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
 
       // A sign-up flow sets the password chosen on that sign-up; a flow started from the login
       // screen carries no password and only verifies the email of the existing login.
+      // A sign-up flow also resets name, username, store name, trial and referral to its own
+      // (applySignupFlowData), so nothing an earlier sign-up for this email chose survives.
       const credentialResult = await client.query(
         `
           update public.app_auth_credentials
@@ -520,6 +541,7 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
       if (!credential) {
         throw new ApiError(404, 'Akun tidak ditemukan.');
       }
+      const signupData = await applySignupFlowData(client, credential.user_id as string, flow);
 
       // The email is verified: every other open flow and code for it (other sign-ups, a
       // pending owner sign-up) is closed and can no longer change this login.
@@ -547,8 +569,13 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
         userId: credential.user_id as string,
         storeName: (profileResult.rows[0]?.display_name as string | null) ?? email.split('@')[0],
         isCashier: profileResult.rows[0]?.role === 'cashier',
+        referralCode: signupData.referralCode,
       };
     });
+
+    if (verified.referralCode) {
+      await handleReferralRegistration(pool, verified.userId, verified.referralCode);
+    }
 
     // The welcome email walks an owner through setting up the store; a cashier has nothing to set up.
     if (!('isCashier' in verified && verified.isCashier)) {

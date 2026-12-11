@@ -29,12 +29,14 @@ export async function startOwnerEmailClaim(client: PoolClient, payload: {
   email: string;
   passwordHash: string;
   displayName: string;
+  referralCode?: string | null;
 }) {
   return startVerificationFlow(client, {
     email: payload.email,
     purpose: OWNER_CLAIM_PURPOSE,
     passwordHash: payload.passwordHash,
     displayName: payload.displayName,
+    referralCode: payload.referralCode ?? null,
   });
 }
 
@@ -54,6 +56,7 @@ export function cashierEmailClaimedMessage(cashierName: string) {
 export async function completeOwnerEmailClaim(client: PoolClient, email: string, flow: {
   password_hash: string | null;
   display_name: string | null;
+  referral_code?: string | null;
 }) {
   if (!flow.password_hash || !flow.display_name) {
     throw new ApiError(400, 'Pendaftaran untuk email ini sudah kedaluwarsa. Daftar lagi untuk menerima kode baru.');
@@ -159,5 +162,5 @@ export async function completeOwnerEmailClaim(client: PoolClient, email: string,
 
   await closeVerificationFlows(client, email);
 
-  return { userId, storeName: displayName };
+  return { userId, storeName: displayName, referralCode: flow.referral_code ?? null };
 }

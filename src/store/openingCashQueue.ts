@@ -7,11 +7,19 @@
 // The queue is device-wide and survives logout, so each entry carries the store and the
 // account that recorded it. Only entries of the active store and account are sent; the
 // rest wait on the device until that account opens that store again.
+//
+// Entries that cannot be sent on their own show in the sync center as "Perlu dicek"
+// (getOpeningCashNeedingReview): entries from older versions without a store or account,
+// and entries of a store or account that is no longer active on this device. The user then
+// sends them to the active store (adoptOpeningCashEntry) or deletes them.
 import { parkOfflineOperation } from '@/lib/offlineQueue';
+import { getStoreCacheKey } from '@/utils/sessionIsolation';
 import { makeClientUuid } from './cache';
 import { isRetryableSyncError } from './sync';
 
 export const OPENING_CASH_OFFLINE_KEY = 'kpos_opening_offline_queue';
+/** Fired on window whenever the queue changes, so the sync center can refresh. */
+export const OPENING_CASH_QUEUE_EVENT = 'kpos:opening-cash-queue-changed';
 
 export type OfflineOpeningCash = {
   id?: string;
@@ -46,6 +54,63 @@ function writeQueue(entries: OfflineOpeningCash[]) {
   } catch (error) {
     console.error('[KaffePOS] opening_cash_queue.persist_failed', { count: entries.length, error });
   }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(OPENING_CASH_QUEUE_EVENT));
+}
+
+/** Entries saved by older versions have no id: give them one so they can be addressed. */
+function readQueueWithIds() {
+  const queue = readQueue();
+  if (!queue.some((entry) => !entry.id)) return queue as Array<OfflineOpeningCash & { id: string }>;
+  const withIds = queue.map((entry) => (entry.id ? entry : { ...entry, id: makeClientUuid() }));
+  writeQueue(withIds);
+  return withIds as Array<OfflineOpeningCash & { id: string }>;
+}
+
+export type OpeningCashReviewEntry = OfflineOpeningCash & {
+  id: string;
+  /** 'no_scope': saved by an older version without store or account. 'other_scope': another store or account. */
+  reason: 'no_scope' | 'other_scope';
+};
+
+/** The store this account last used on this device, or null. */
+function lastStoreOfAccount(userId: string) {
+  try {
+    return localStorage.getItem(getStoreCacheKey(userId));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Entries the active account cannot get sent automatically: entries without a store or
+ * account, entries of this account for another store, and entries of another account whose
+ * store is no longer the one that account uses on this device. Entries of another account
+ * that still uses its store here are left out; they are sent when that account opens it.
+ */
+export function getOpeningCashNeedingReview(scope: OpeningCashScope): OpeningCashReviewEntry[] {
+  const review: OpeningCashReviewEntry[] = [];
+  for (const entry of readQueueWithIds()) {
+    if (inScope(entry, scope)) continue;
+    if (!entry.storeId || !entry.userId) {
+      review.push({ ...entry, reason: 'no_scope' });
+    } else if (entry.userId === scope.userId || lastStoreOfAccount(entry.userId) !== entry.storeId) {
+      review.push({ ...entry, reason: 'other_scope' });
+    }
+  }
+  return review;
+}
+
+/** Moves one entry to the active store and account, so the next flush sends it there. */
+export function adoptOpeningCashEntry(id: string, scope: OpeningCashScope) {
+  const queue = readQueueWithIds();
+  if (!queue.some((entry) => entry.id === id)) return false;
+  writeQueue(queue.map((entry) => (entry.id === id ? { ...entry, storeId: scope.storeId, userId: scope.userId } : entry)));
+  return true;
+}
+
+/** Deletes one entry from the device without sending it. */
+export function dismissOpeningCashEntry(id: string) {
+  writeQueue(readQueue().filter((entry) => entry.id !== id));
 }
 
 /** Keeps the entry on the device. The id makes a repeated send a replay on the server. */
@@ -81,11 +146,7 @@ export async function flushOfflineOpeningCash(
   const scope = { storeId, userId };
   const refused: string[] = [];
   // Entries saved by older versions have no id: give them one before the first send.
-  const queue = readQueue();
-  if (queue.some((entry) => !entry.id)) {
-    writeQueue(queue.map((entry) => (entry.id ? entry : { ...entry, id: makeClientUuid() })));
-  }
-  for (const queued of readQueue()) {
+  for (const queued of readQueueWithIds()) {
     if (!inScope(queued, scope)) continue;
     // Only the cash fields go to the server; the scope stays on the device.
     const entry = {

@@ -20,7 +20,10 @@ import { PAYLOAD_TOO_LARGE_MESSAGE } from '@/lib/errorMessages';
 import { DEMO_VIEW_ONLY_MESSAGE, setDemoSession } from '@/lib/demoAccount';
 import {
   OPENING_CASH_OFFLINE_KEY,
+  adoptOpeningCashEntry,
+  dismissOpeningCashEntry,
   enqueueOfflineOpeningCash,
+  getOpeningCashNeedingReview,
   flushOfflineOpeningCash,
   getOfflineOpeningCash,
 } from '@/store/openingCashQueue';
@@ -169,6 +172,47 @@ describe('offline opening cash', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1][0]).toMatchObject({ amount: 200000, note: 'Toko B' });
     expect(getOfflineOpeningCash().map((entry) => entry.note)).toEqual(['Akun lain']);
+  });
+
+  it('lists entries without a store, and entries of an unreachable store or account, for review', () => {
+    localStorage.setItem(OPENING_CASH_OFFLINE_KEY, JSON.stringify([
+      { amount: 100000, note: 'Versi lama', opened_by: 'Rina', date: '2026-12-09T01:00:00.000Z' },
+    ]));
+    enqueueOfflineOpeningCash({ amount: 200000, note: 'Toko ini', opened_by: 'Rina', date: '2026-12-10T01:00:00.000Z' }, SCOPE);
+    enqueueOfflineOpeningCash({ amount: 300000, note: 'Toko lama Rina', opened_by: 'Rina', date: '2026-12-10T01:00:00.000Z' }, { storeId: 'store_old', userId: USER });
+    enqueueOfflineOpeningCash({ amount: 400000, note: 'Budi masih di sini', opened_by: 'Budi', date: '2026-12-10T01:00:00.000Z' }, { storeId: 'store_budi', userId: 'user_budi' });
+    enqueueOfflineOpeningCash({ amount: 500000, note: 'Akun hilang', opened_by: 'Sari', date: '2026-12-10T01:00:00.000Z' }, { storeId: 'store_sari', userId: 'user_sari' });
+    // Budi still uses his store on this device, so his entry waits for him and is not listed.
+    localStorage.setItem('kpos_store_id_user_budi', 'store_budi');
+
+    const review = getOpeningCashNeedingReview(SCOPE);
+    expect(review.map((entry) => [entry.note, entry.reason])).toEqual([
+      ['Versi lama', 'no_scope'],
+      ['Toko lama Rina', 'other_scope'],
+      ['Akun hilang', 'other_scope'],
+    ]);
+    expect(review[0]).toMatchObject({ amount: 100000, date: '2026-12-09T01:00:00.000Z' });
+    // The old entry got a stable id so it can be addressed.
+    expect(getOpeningCashNeedingReview(SCOPE)[0].id).toBe(review[0].id);
+  });
+
+  it('sends a reviewed entry to the active store, or deletes it', async () => {
+    localStorage.setItem(OPENING_CASH_OFFLINE_KEY, JSON.stringify([
+      { amount: 100000, note: 'Versi lama', opened_by: 'Rina', date: '2026-12-09T01:00:00.000Z' },
+      { amount: 250000, note: 'Dihapus', opened_by: 'Rina', date: '2026-12-08T01:00:00.000Z' },
+    ]));
+    const [keep, drop] = getOpeningCashNeedingReview(SCOPE);
+    const send = vi.fn().mockResolvedValue(undefined);
+
+    expect(adoptOpeningCashEntry(keep.id, SCOPE)).toBe(true);
+    await flushOfflineOpeningCash(STORE, USER, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({ id: keep.id, amount: 100000, note: 'Versi lama' });
+
+    dismissOpeningCashEntry(drop.id);
+    expect(getOfflineOpeningCash()).toEqual([]);
+    expect(getOpeningCashNeedingReview(SCOPE)).toEqual([]);
+    expect(adoptOpeningCashEntry('tidak-ada', SCOPE)).toBe(false);
   });
 
   it('stores the store and account with an entry saved offline from the dialog', async () => {

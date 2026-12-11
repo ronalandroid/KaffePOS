@@ -864,6 +864,60 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
   };
 }
 
+/**
+ * Moves the free trial a sign-up started to `startedAt` (the confirmed sign-up), so a trial that
+ * an earlier, unconfirmed sign-up for the same email started does not decide when it ends.
+ * Starts the trial when there is none.
+ */
+export async function restartSecangkirTrial(client: PoolClient, payload: {
+  userId: string;
+  storeId?: string | null;
+  startedAt: string;
+}) {
+  const activatedAt = new Date(payload.startedAt);
+  const trialEndsAt = new Date(activatedAt);
+  trialEndsAt.setDate(trialEndsAt.getDate() + SECANGKIR_TRIAL_DAYS);
+  const graceEndsAt = new Date(trialEndsAt);
+  graceEndsAt.setDate(graceEndsAt.getDate() + SECANGKIR_TRIAL_GRACE_DAYS);
+
+  const updated = await client.query(
+    `
+      update public.subscriptions
+      set activated_at = $2,
+          trial_started_at = $2,
+          expires_at = $3,
+          trial_ends_at = $3,
+          grace_ends_at = $4,
+          status = 'active',
+          updated_at = now()
+      where id = (
+        select id
+        from public.subscriptions
+        where user_id = $1
+          and plan = 'secangkir'
+          and billing_cycle = 'free'
+          and period = 'trial'
+          and status in ('active', 'expired')
+        order by created_at desc
+        limit 1
+      )
+      returning id
+    `,
+    [payload.userId, activatedAt.toISOString(), trialEndsAt.toISOString(), graceEndsAt.toISOString()],
+  );
+
+  if (!updated.rows[0]) {
+    return activateSecangkirTrial(client, {
+      userId: payload.userId,
+      storeId: payload.storeId ?? null,
+      activatedAt: activatedAt.toISOString(),
+    });
+  }
+
+  await syncProfileSubscriptionState(client, payload.userId);
+  return updated.rows[0];
+}
+
 export async function activateSecangkirTrial(client: PoolClient, payload: {
   userId: string;
   storeId?: string | null;
