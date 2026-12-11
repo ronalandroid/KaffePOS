@@ -134,12 +134,44 @@ export function buildSubscriptionQuoteOrThrow(payload: {
   billingCycle: BillingCycle;
   paymentMethod: SubscriptionPaymentMethodId;
   voucherCode?: string | null;
+  hasPaidBefore?: boolean;
 }) {
   try {
     return buildSubscriptionBillingQuote(payload);
   } catch (error) {
     throw new ApiError(400, error instanceof Error ? error.message : 'Detail checkout tidak valid.');
   }
+}
+
+/** True once the user has a successful, non-zero subscription payment on record. */
+export async function hasPaidSubscriptionBefore(db: Pick<PoolClient, 'query'>, userId: string) {
+  const result = await db.query(
+    `
+      select 1
+      from public.payment_history
+      where user_id = $1
+        and status = 'success'
+        and amount > 0
+      limit 1
+    `,
+    [userId],
+  );
+  return result.rows.length > 0;
+}
+
+/** Quote for a specific user, so first-purchase vouchers are checked against their payment history. */
+export async function buildSubscriptionQuoteForUser(
+  db: Pick<PoolClient, 'query'>,
+  userId: string,
+  payload: {
+    plan: SubscriptionPlanId;
+    billingCycle: BillingCycle;
+    paymentMethod: SubscriptionPaymentMethodId;
+    voucherCode?: string | null;
+  },
+) {
+  const hasPaidBefore = payload.voucherCode?.trim() ? await hasPaidSubscriptionBefore(db, userId) : false;
+  return buildSubscriptionQuoteOrThrow({ ...payload, hasPaidBefore });
 }
 
 

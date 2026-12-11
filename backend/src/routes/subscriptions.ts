@@ -17,7 +17,7 @@ import {
   resolveSubscriptionPaymentConfig,
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
-  buildSubscriptionQuoteOrThrow,
+  buildSubscriptionQuoteForUser,
   paymentCreateRateLimiter,
   ensureProfile,
   syncProfileSubscriptionState,
@@ -354,7 +354,7 @@ router.post('/api/subscriptions/payments/quote', requirePermission('can_manage_b
   try {
     const payload = subscriptionPaymentRequestSchema.parse(req.body);
     const paymentConfig = resolveSubscriptionPaymentConfig();
-    const baseQuote = buildSubscriptionQuoteOrThrow(payload);
+    const baseQuote = await buildSubscriptionQuoteForUser(pool, req.authUser!.id, payload);
     const quote = paymentConfig.onlinePaymentAvailable
       ? baseQuote
       : {
@@ -377,7 +377,7 @@ router.post('/api/subscriptions/payments/create', requirePermission('can_manage_
     const paymentConfig = requireOnlineSubscriptionPayment();
 
     const payload = subscriptionPaymentRequestSchema.parse(req.body);
-    const quote = buildSubscriptionQuoteOrThrow(payload);
+    const quote = await buildSubscriptionQuoteForUser(pool, req.authUser!.id, payload);
     const amount = quote.total;
     if (amount <= 0) {
       throw new ApiError(400, 'Total pembayaran tidak valid untuk transaksi Midtrans.');

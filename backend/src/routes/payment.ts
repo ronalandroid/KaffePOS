@@ -14,7 +14,7 @@ import {
   env,
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
-  buildSubscriptionQuoteOrThrow,
+  buildSubscriptionQuoteForUser,
   ensureProfile,
   syncProfileSubscriptionState,
   getMayarWebhookUrl,
@@ -103,7 +103,7 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
   try {
     const paymentConfig = requireOnlineSubscriptionPayment();
     const payload = subscriptionPaymentRequestSchema.parse(req.body);
-    const quote = buildSubscriptionQuoteOrThrow(payload);
+    const quote = await buildSubscriptionQuoteForUser(pool, req.authUser!.id, payload);
     const amount = quote.total;
     if (amount <= 0) throw new ApiError(400, 'Total pembayaran tidak valid.');
     const voucherCode = quote.voucher?.code ?? '';

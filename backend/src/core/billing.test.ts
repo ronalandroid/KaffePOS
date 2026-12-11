@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activatePaidSubscription } from './billing';
+import { activatePaidSubscription, buildSubscriptionQuoteForUser } from './billing';
 import type { PoolClient } from './db';
 
 type QueryResult = { rows: Record<string, unknown>[] };
@@ -292,5 +292,44 @@ describe('activatePaidSubscription renewal', () => {
     const renewed = client.subscriptions.find((row) => row.payment_ref === 'AFTER-EXPIRY');
     const days = (new Date(String(renewed?.expires_at)).getTime() - before) / DAY;
     expect(Math.round(days)).toBe(30);
+  });
+});
+
+describe('buildSubscriptionQuoteForUser', () => {
+  function historyDb(rows: Record<string, unknown>[]) {
+    const calls: { sql: string; params: unknown[] }[] = [];
+    const db = {
+      async query(sql: string, params: unknown[] = []) {
+        calls.push({ sql: sql.replace(/\s+/g, ' ').trim().toLowerCase(), params });
+        return { rows };
+      },
+    };
+    return { db: db as unknown as PoolClient, calls };
+  }
+  const payload = { plan: 'kopi_susu' as const, billingCycle: 'monthly' as const, paymentMethod: 'qris' as const, voucherCode: 'NGOPIHEMAT' };
+
+  it('gives NGOPIHEMAT to a user with no successful paid subscription', async () => {
+    const { db, calls } = historyDb([]);
+    const quote = await buildSubscriptionQuoteForUser(db, 'user-1', payload);
+    expect(quote.total).toBe(39000);
+    expect(calls[0].sql).toContain('from public.payment_history');
+    expect(calls[0].sql).toContain("status = 'success'");
+    expect(calls[0].sql).toContain('amount > 0');
+    expect(calls[0].params).toEqual(['user-1']);
+  });
+
+  it('refuses NGOPIHEMAT on a renewal with a 400', async () => {
+    const { db } = historyDb([{ '?column?': 1 }]);
+    await expect(buildSubscriptionQuoteForUser(db, 'user-1', payload)).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('langganan berbayar pertama'),
+    });
+  });
+
+  it('skips the history lookup when no voucher is entered', async () => {
+    const { db, calls } = historyDb([]);
+    const quote = await buildSubscriptionQuoteForUser(db, 'user-1', { ...payload, voucherCode: '' });
+    expect(quote.total).toBe(49000);
+    expect(calls).toHaveLength(0);
   });
 });
