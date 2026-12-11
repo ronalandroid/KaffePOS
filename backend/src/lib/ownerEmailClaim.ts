@@ -3,7 +3,8 @@
  *
  * An owner can type any email when creating a cashier. That cashier can log in and work right
  * away, but the login stays email-unverified, so it never blocks the person who really owns the
- * address. Register does not touch the cashier login: it stores the sign-up here and emails an
+ * address. Register does not touch the cashier login: it starts an owner sign-up flow (the
+ * password and store name are kept on that flow, see emailVerificationFlow.ts) and emails an
  * 'owner_claim' code (its own email wording, bound to the sign-up screen by a flow token). Only
  * confirming that code (proof of the inbox) moves the email from the cashier login to a new
  * owner account, and the outlet owner is told so they can give the cashier another email.
@@ -12,78 +13,29 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../core/errors';
-import { addMinutes, insertNotification, resolveUniqueUsername } from '../core/helpers';
+import { insertNotification, resolveUniqueUsername } from '../core/helpers';
 import { log, serializeError } from '../core/errors';
 import { activateSecangkirTrial } from '../core/billing';
-import { createEmailCode } from '../core/email';
+import { closeVerificationFlows, startVerificationFlow } from './emailVerificationFlow';
 import { revokeUserSessions } from '../core/session';
 
-export const OWNER_CLAIM_PURPOSE = 'owner_claim';
-/** How long a pending owner sign-up waits for its code (codes themselves expire sooner). */
-export const OWNER_CLAIM_TTL_MINUTES = 24 * 60;
+export const OWNER_CLAIM_PURPOSE = 'owner_claim' as const;
 
 export const EMAIL_ALREADY_VERIFIED_MESSAGE =
   'Email ini sudah terverifikasi di akun KaffePOS lain. Masuk dengan email ini atau pakai menu lupa password.';
 
-type Queryable = Pick<PoolClient, 'query'>;
-
-async function consumeCodes(client: Queryable, email: string, purposes: string[]) {
-  await client.query(
-    `
-      update public.email_verification_codes
-      set consumed_at = now()
-      where email = $1
-        and purpose = any($2::text[])
-        and consumed_at is null
-    `,
-    [email, purposes],
-  );
-}
-
-/** Stores (or replaces) the pending owner sign-up and returns a fresh 'owner_claim' code. */
+/** Starts a separate owner sign-up flow with its own password and a fresh 'owner_claim' code. */
 export async function startOwnerEmailClaim(client: PoolClient, payload: {
   email: string;
   passwordHash: string;
   displayName: string;
 }) {
-  await client.query(
-    `
-      insert into public.pending_owner_email_claims (email, password_hash, display_name, created_at, expires_at)
-      values ($1, $2, $3, now(), $4)
-      on conflict (email) do update set
-        password_hash = excluded.password_hash,
-        display_name = excluded.display_name,
-        created_at = now(),
-        expires_at = excluded.expires_at
-    `,
-    [payload.email, payload.passwordHash, payload.displayName, addMinutes(new Date(), OWNER_CLAIM_TTL_MINUTES).toISOString()],
-  );
-  await consumeCodes(client, payload.email, [OWNER_CLAIM_PURPOSE]);
-  return createEmailCode(client, payload.email, OWNER_CLAIM_PURPOSE);
-}
-
-/** The live pending owner sign-up for this email, if any. */
-export async function findPendingOwnerEmailClaim(client: Queryable, email: string) {
-  const result = await client.query(
-    `
-      select email, display_name
-      from public.pending_owner_email_claims
-      where email = $1 and expires_at > now()
-      limit 1
-    `,
-    [email],
-  );
-  return (result.rows[0] as { email: string; display_name: string } | undefined) ?? null;
-}
-
-/** Sends a new 'owner_claim' code for an existing pending sign-up. */
-export async function reissueOwnerEmailClaimCode(client: PoolClient, email: string) {
-  await consumeCodes(client, email, [OWNER_CLAIM_PURPOSE]);
-  return createEmailCode(client, email, OWNER_CLAIM_PURPOSE);
-}
-
-export async function discardOwnerEmailClaim(client: Queryable, email: string) {
-  await client.query('delete from public.pending_owner_email_claims where email = $1', [email]);
+  return startVerificationFlow(client, {
+    email: payload.email,
+    purpose: OWNER_CLAIM_PURPOSE,
+    passwordHash: payload.passwordHash,
+    displayName: payload.displayName,
+  });
 }
 
 export const CASHIER_EMAIL_CLAIMED_TITLE = 'Email kasir dipakai pemiliknya';
@@ -96,24 +48,17 @@ export function cashierEmailClaimedMessage(cashierName: string) {
 /**
  * Called after a valid 'owner_claim' code: detaches the email from an unverified cashier login
  * (its credential is removed, its sessions end, the profile and assignment are turned off, and
- * the outlet owner gets a notification) and creates the owner account with the password chosen
- * at sign-up, already verified.
+ * the outlet owner gets a notification) and creates the owner account, already verified, with the
+ * password and store name stored on the confirmed flow (never another sign-up's).
  */
-export async function completeOwnerEmailClaim(client: PoolClient, email: string) {
-  const pendingResult = await client.query(
-    `
-      select email, password_hash, display_name
-      from public.pending_owner_email_claims
-      where email = $1 and expires_at > now()
-      limit 1
-      for update
-    `,
-    [email],
-  );
-  const pending = pendingResult.rows[0] as { password_hash: string; display_name: string } | undefined;
-  if (!pending) {
+export async function completeOwnerEmailClaim(client: PoolClient, email: string, flow: {
+  password_hash: string | null;
+  display_name: string | null;
+}) {
+  if (!flow.password_hash || !flow.display_name) {
     throw new ApiError(400, 'Pendaftaran untuk email ini sudah kedaluwarsa. Daftar lagi untuk menerima kode baru.');
   }
+  const pending = { password_hash: flow.password_hash, display_name: flow.display_name };
 
   const credentialResult = await client.query(
     `
@@ -135,7 +80,7 @@ export async function completeOwnerEmailClaim(client: PoolClient, email: string)
 
   if (credential) {
     if (credential.email_verified_at || credential.role !== 'cashier') {
-      await discardOwnerEmailClaim(client, email);
+      await closeVerificationFlows(client, email);
       throw new ApiError(409, EMAIL_ALREADY_VERIFIED_MESSAGE);
     }
 
@@ -212,8 +157,7 @@ export async function completeOwnerEmailClaim(client: PoolClient, email: string)
     storeId: (storeResult.rows[0]?.id as string | null) ?? null,
   });
 
-  await discardOwnerEmailClaim(client, email);
-  await consumeCodes(client, email, ['signup', OWNER_CLAIM_PURPOSE]);
+  await closeVerificationFlows(client, email);
 
   return { userId, storeName: displayName };
 }

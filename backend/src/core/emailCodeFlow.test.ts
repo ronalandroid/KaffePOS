@@ -27,4 +27,22 @@ describe('email codes bound to the requesting flow', () => {
     expect(sql).toContain('create index if not exists');
     expect(sql).not.toMatch(/\b(drop|delete from|truncate)\b/i);
   });
+
+  it('sends a new code for the same flow when given its token', async () => {
+    const client = { query: vi.fn(async () => ({ rows: [] })) };
+    const first = await createEmailCode(client as never, 'kasir@kedai.id', 'signup');
+    const again = await createEmailCode(client as never, 'kasir@kedai.id', 'signup', first.flowToken);
+    expect(again.flowToken).toBe(first.flowToken);
+    const [, params] = client.query.mock.calls[1] as unknown as [string, unknown[]];
+    expect(params[4]).toBe(hashEmailCodeFlowToken(first.flowToken));
+  });
+
+  it('keeps sign-up data per flow with an idempotent migration', () => {
+    const sql = readFileSync(resolve(process.cwd(), 'backend/migrations/20261214_0101_email_verification_flows.sql'), 'utf8');
+    expect(sql).toContain('create table if not exists public.email_verification_flows');
+    expect(sql).toContain('flow_token_hash text primary key');
+    expect(sql).toContain('password_hash text');
+    expect(sql.match(/create index if not exists/g)?.length).toBe(2);
+    expect(sql).not.toMatch(/\b(drop|delete from|truncate)\b/i);
+  });
 });

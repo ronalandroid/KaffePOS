@@ -2,7 +2,7 @@
  * Auth routes — register, login, verification, password reset, session, logout.
  * Extracted from monolith index.ts — exact same behavior.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Router, type Request } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -35,7 +35,6 @@ import {
 import { createOpaqueToken } from '../core/middleware';
 import { createSession, revokeUserSessions } from '../core/session';
 import {
-  createEmailCode,
   getResetLink,
   hashEmailCodeFlowToken,
   sendOwnerClaimOtpEmail,
@@ -50,11 +49,15 @@ import { getClientIp } from '../lib/clientIp';
 import {
   OWNER_CLAIM_PURPOSE,
   completeOwnerEmailClaim,
-  discardOwnerEmailClaim,
-  findPendingOwnerEmailClaim,
-  reissueOwnerEmailClaimCode,
   startOwnerEmailClaim,
 } from '../lib/ownerEmailClaim';
+import {
+  closeVerificationFlows,
+  findVerificationFlow,
+  reissueVerificationFlowCode,
+  startVerificationFlow,
+  VERIFICATION_FLOW_TTL_MINUTES,
+} from '../lib/emailVerificationFlow';
 import {
   getPermissionsForRole,
   normalizeUserRole,
@@ -140,9 +143,19 @@ const emailOnlySchema = z.object({
 });
 
 const resendVerificationSchema = emailOnlySchema.extend({
-  /** 'register' when the code screen follows a sign-up, so a pending owner sign-up gets its code. */
+  /** 'register' when the code screen follows a sign-up; 'login' when it follows a login attempt. */
   intent: z.enum(['register', 'login']).optional(),
+  /** The token of the flow to send a new code for. Without it, a sign-up code is never resent. */
+  flowToken: z.string().trim().min(20).max(200).optional(),
 });
+
+/**
+ * Resend after a sign-up without the token of that sign-up. The answer does not depend on the
+ * email, so it does not tell whether an account or a pending sign-up exists.
+ */
+const RESEND_NEEDS_FLOW_MESSAGE =
+  'Kode baru hanya bisa dikirim dari layar pendaftaran yang memintanya. Daftar lagi dengan email dan password kamu untuk menerima kode baru.';
+const RESEND_LOGIN_MESSAGE = 'Kalau email ini punya akun yang belum terverifikasi, kode verifikasi baru sudah dikirim.';
 
 const verifyEmailSchema = z.object({
   email: z.string().trim().email(),
@@ -231,11 +244,11 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
           email,
           code: claimCode.code,
           flowToken: claimCode.flowToken,
+          flowExpiresAt: claimCode.flowExpiresAt,
           purpose: OWNER_CLAIM_PURPOSE as typeof OWNER_CLAIM_PURPOSE,
           storeName: displayName,
         };
       }
-      await discardOwnerEmailClaim(client, email);
 
       const userId = existingCredential.rows[0]?.user_id ?? randomUUID();
       const resolvedUsername = await resolveUniqueUsername(client, payload.username);
@@ -276,44 +289,35 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         );
       }
 
-      await client.query(
-        `
-          insert into public.app_auth_credentials (
-            user_id,
-            email,
-            password_hash,
-            email_verified_at,
-            updated_at
-          ) values ($1, $2, $3, null, now())
-          on conflict (user_id) do update
-          set
-            email = excluded.email,
-            password_hash = excluded.password_hash,
-            email_verified_at = null,
-            updated_at = now()
-        `,
-        [userId, email, passwordHash],
-      );
-
-      await client.query(
-        `
-          update public.email_verification_codes
-          set consumed_at = now()
-          where email = $1
-            and purpose = 'signup'
-            and consumed_at is null
-        `,
-        [email],
-      );
-
       if (!existingCredential.rows[0]) {
+        await client.query(
+          `
+            insert into public.app_auth_credentials (
+              user_id,
+              email,
+              password_hash,
+              email_verified_at,
+              updated_at
+            ) values ($1, $2, $3, null, now())
+          `,
+          [userId, email, passwordHash],
+        );
+
         await activateSecangkirTrial(client, {
           userId,
           storeId: createdStoreId,
         });
       }
 
-      const code = await createEmailCode(client, email, 'signup');
+      // The password belongs to this sign-up flow. An unverified login that already exists for
+      // this email keeps its password and its other flows until a code is confirmed; then the
+      // password of the confirmed flow is set (verification/confirm).
+      const code = await startVerificationFlow(client, {
+        email,
+        purpose: 'signup',
+        passwordHash,
+        displayName,
+      });
       const profileResult = await client.query(
         `select display_name from public.profiles where id = $1 limit 1`,
         [userId],
@@ -324,6 +328,7 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         email,
         code: code.code,
         flowToken: code.flowToken,
+        flowExpiresAt: code.flowExpiresAt,
         purpose: 'signup' as const,
         storeName: (profileResult.rows[0]?.display_name as string | null) ?? displayName,
       };
@@ -341,6 +346,7 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
       success: true,
       needsVerification: true,
       verificationToken: result.flowToken,
+      verificationExpiresAt: result.flowExpiresAt,
       message: 'Akun berhasil dibuat. Cek email untuk kode verifikasi.',
     });
   } catch (error) {
@@ -354,19 +360,43 @@ router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, r
     const email = normalizeEmail(payload.email);
 
     const result = await withTransaction(async (client) => {
-      if (payload.intent === 'register') {
-        const pendingClaim = await findPendingOwnerEmailClaim(client, email);
-        if (pendingClaim) {
-          const claimCode = await reissueOwnerEmailClaimCode(client, email);
-          return {
-            code: claimCode.code,
-            flowToken: claimCode.flowToken,
-            purpose: OWNER_CLAIM_PURPOSE as typeof OWNER_CLAIM_PURPOSE,
-            storeName: pendingClaim.display_name,
-          };
+      // A new code for an existing flow needs that flow's token; it keeps the same flow (and its
+      // sign-up data) and leaves every other flow for this email alone.
+      const flow = payload.flowToken ? await findVerificationFlow(client, email, payload.flowToken) : null;
+      if (flow && payload.flowToken) {
+        const credential = await client.query(
+          `
+            select c.email_verified_at, p.display_name
+            from public.app_auth_credentials c
+            join public.profiles p on p.id = c.user_id
+            where c.email = $1
+            limit 1
+          `,
+          [email],
+        );
+        const row = credential.rows[0];
+        if (flow.purpose === 'signup' && (!row || row.email_verified_at)) {
+          return null;
         }
+        const code = await reissueVerificationFlowCode(client, flow, payload.flowToken);
+        return {
+          code: code.code,
+          flowToken: code.flowToken,
+          flowExpiresAt: code.flowExpiresAt,
+          purpose: flow.purpose,
+          storeName: flow.display_name ?? (row?.display_name as string | null) ?? email.split('@')[0],
+          message: 'Kode verifikasi baru sudah dikirim.',
+        };
       }
 
+      // A sign-up code is only resent with the token of that sign-up. Anyone else who knows the
+      // email gets the same answer whether or not an account or sign-up exists, and no code moves.
+      if (payload.intent === 'register') {
+        throw new ApiError(400, RESEND_NEEDS_FLOW_MESSAGE);
+      }
+
+      // From the login screen: a new flow for the existing unverified login. It carries no
+      // password, so confirming it only verifies the email of that login.
       const credential = await client.query(
         `
           select c.user_id, c.email_verified_at, p.display_name
@@ -379,35 +409,43 @@ router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, r
       );
 
       const row = credential.rows[0];
-      if (!row) {
-        throw new ApiError(404, 'Akun tidak ditemukan.');
-      }
-      if (row.email_verified_at) {
-        throw new ApiError(409, 'Email sudah terverifikasi. Silakan login.');
+      if (!row || row.email_verified_at) {
+        return null;
       }
 
-      await client.query(
-        `
-          update public.email_verification_codes
-          set consumed_at = now()
-          where email = $1
-            and purpose = 'signup'
-            and consumed_at is null
-        `,
-        [email],
-      );
-
-      const code = await createEmailCode(client, email, 'signup');
+      const code = await startVerificationFlow(client, { email, purpose: 'signup' });
       return {
         code: code.code,
         flowToken: code.flowToken,
+        flowExpiresAt: code.flowExpiresAt,
         purpose: 'signup' as const,
         storeName: (row.display_name as string | null) ?? email.split('@')[0],
+        message: RESEND_LOGIN_MESSAGE,
       };
     });
 
+    if (!result) {
+      if (payload.intent === 'register') {
+        throw new ApiError(400, RESEND_NEEDS_FLOW_MESSAGE);
+      }
+      // Same shape as a real resend, so the answer does not tell whether the email has an
+      // unverified account. This token belongs to no flow and never confirms anything.
+      res.json({
+        success: true,
+        verificationToken: randomBytes(32).toString('base64url'),
+        verificationExpiresAt: addMinutes(new Date(), VERIFICATION_FLOW_TTL_MINUTES).toISOString(),
+        message: RESEND_LOGIN_MESSAGE,
+      });
+      return;
+    }
+
     await sendVerificationCodeEmail(result.purpose, email, result.code, result.storeName);
-    res.json({ success: true, verificationToken: result.flowToken, message: 'Kode verifikasi baru sudah dikirim.' });
+    res.json({
+      success: true,
+      verificationToken: result.flowToken,
+      verificationExpiresAt: result.flowExpiresAt,
+      message: result.message,
+    });
   } catch (error) {
     next(error);
   }
@@ -445,8 +483,15 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
         throw new ApiError(400, CODE_INVALID_MESSAGE);
       }
 
+      // The sign-up data (password, store name) comes only from the flow whose token and code
+      // were just matched, never from another sign-up for the same email.
+      const flow = await findVerificationFlow(client, email, payload.flowToken);
+      if (!flow || flow.purpose !== codeResult.rows[0].purpose) {
+        throw new ApiError(400, CODE_INVALID_MESSAGE);
+      }
+
       if (codeResult.rows[0].purpose === OWNER_CLAIM_PURPOSE) {
-        const claimed = await completeOwnerEmailClaim(client, email);
+        const claimed = await completeOwnerEmailClaim(client, email, flow);
         await insertAuthNotification(
           client,
           claimed.userId,
@@ -457,17 +502,18 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
         return claimed;
       }
 
-      // The inbox owner verified the existing login, so any pending owner sign-up is moot.
-      await discardOwnerEmailClaim(client, email);
-
+      // A sign-up flow sets the password chosen on that sign-up; a flow started from the login
+      // screen carries no password and only verifies the email of the existing login.
       const credentialResult = await client.query(
         `
           update public.app_auth_credentials
-          set email_verified_at = now(), updated_at = now()
+          set email_verified_at = now(),
+              password_hash = coalesce($2, password_hash),
+              updated_at = now()
           where email = $1
           returning user_id
         `,
-        [email],
+        [email, flow.password_hash],
       );
 
       const credential = credentialResult.rows[0];
@@ -475,14 +521,9 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
         throw new ApiError(404, 'Akun tidak ditemukan.');
       }
 
-      await client.query(
-        `
-          update public.email_verification_codes
-          set consumed_at = now()
-          where id = $1
-        `,
-        [codeResult.rows[0].id],
-      );
+      // The email is verified: every other open flow and code for it (other sign-ups, a
+      // pending owner sign-up) is closed and can no longer change this login.
+      await closeVerificationFlows(client, email);
 
       const profileResult = await client.query(
         `
