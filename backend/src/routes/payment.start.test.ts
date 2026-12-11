@@ -236,4 +236,78 @@ describe('POST /api/payments/:paymentId/check', () => {
     expect(body).toMatchObject({ status: 'paid', manualReview: true });
     expect(activatePaidSubscription).not.toHaveBeenCalled();
   });
+
+  it('takes the activation lock and the chain row locks before locking the session row', async () => {
+    vi.mocked(pool.query).mockResolvedValueOnce({
+      rows: [{ id: paymentId, user_id: '11111111-1111-4111-8111-111111111111', provider: 'mayar', merchant_order_id: 'MAYAR-KOPM-a', amount: 49000, plan: 'kopi_susu', billing_cycle: 'monthly' }],
+    } as never);
+    checkTransactionStatus.mockResolvedValueOnce({
+      merchantOrderId: 'MAYAR-KOPM-a', providerReference: 'ref-a', amount: 49000, rawStatus: 'paid', internalStatus: 'paid', paymentMethod: 'qris', paidAt: '2026-12-11T01:00:00.000Z', raw: {},
+    });
+    tx.query.mockReset();
+    tx.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('with recursive chain')) return { rows: [{ id: paymentId, subscription_id: null, internal_status: 'pending' }] };
+      return { rows: [] };
+    });
+
+    const res = await fetch(`${baseUrl}/api/payments/${paymentId}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+
+    expect(res.status).toBe(200);
+    const sqls = tx.query.mock.calls.map(([sql]) => String(sql).replace(/\s+/g, ' '));
+    const advisory = sqls.findIndex((sql) => sql.includes("'subscription-activation:'"));
+    const chainLock = sqls.findIndex((sql) => sql.includes('order by id for update'));
+    const rowLock = sqls.findIndex((sql) => sql.includes('where id = $1 for update'));
+    expect(advisory).toBe(0);
+    expect(chainLock).toBeGreaterThan(advisory);
+    expect(rowLock).toBeGreaterThan(chainLock);
+  });
+
+  it('retries the settlement once when Postgres reports a deadlock instead of answering 500', async () => {
+    vi.mocked(pool.query).mockResolvedValueOnce({
+      rows: [{ id: paymentId, user_id: '11111111-1111-4111-8111-111111111111', provider: 'mayar', merchant_order_id: 'MAYAR-KOPM-a', amount: 49000, plan: 'kopi_susu', billing_cycle: 'monthly' }],
+    } as never);
+    checkTransactionStatus.mockResolvedValueOnce({
+      merchantOrderId: 'MAYAR-KOPM-a', providerReference: 'ref-a', amount: 49000, rawStatus: 'paid', internalStatus: 'paid', paymentMethod: 'qris', paidAt: '2026-12-11T01:00:00.000Z', raw: {},
+    });
+    vi.mocked(activatePaidSubscription).mockClear();
+    let deadlocks = 0;
+    tx.query.mockReset();
+    tx.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('where id = $1 for update') && deadlocks === 0) {
+        deadlocks += 1;
+        throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+      }
+      if (sql.includes('with recursive chain')) return { rows: [{ id: paymentId, subscription_id: null, internal_status: 'pending' }] };
+      return { rows: [] };
+    });
+
+    const res = await fetch(`${baseUrl}/api/payments/${paymentId}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+
+    expect(res.status).toBe(200);
+    expect(deadlocks).toBe(1);
+    expect(activatePaidSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry other database errors', async () => {
+    vi.mocked(pool.query).mockResolvedValueOnce({
+      rows: [{ id: paymentId, user_id: '11111111-1111-4111-8111-111111111111', provider: 'mayar', merchant_order_id: 'MAYAR-KOPM-a', amount: 49000, plan: 'kopi_susu', billing_cycle: 'monthly' }],
+    } as never);
+    checkTransactionStatus.mockResolvedValueOnce({
+      merchantOrderId: 'MAYAR-KOPM-a', providerReference: 'ref-a', amount: 49000, rawStatus: 'paid', internalStatus: 'paid', paymentMethod: 'qris', paidAt: '2026-12-11T01:00:00.000Z', raw: {},
+    });
+    let attempts = 0;
+    tx.query.mockReset();
+    tx.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('where id = $1 for update')) {
+        attempts += 1;
+        throw Object.assign(new Error('boom'), { code: '23505' });
+      }
+      return { rows: [] };
+    });
+
+    const res = await fetch(`${baseUrl}/api/payments/${paymentId}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+
+    expect(res.status).toBe(500);
+    expect(attempts).toBe(1);
+  });
 });

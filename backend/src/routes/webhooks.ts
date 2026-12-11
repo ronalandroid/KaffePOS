@@ -19,6 +19,7 @@ import {
   ApiError,
   activatePaidSubscription,
   holdDuplicateCheckoutPayment,
+  lockCheckoutChainForSettlement,
   sendPaymentSuccessEmail,
   log,
   serializeError,
@@ -43,6 +44,25 @@ async function applySubscriptionPaymentResult(result: PaymentStatusResult, event
   const lookupOrderId = result.merchantOrderId ?? result.providerReference!;
   const lookupProviderRef = result.providerReference ?? result.merchantOrderId!;
   const paidEmail = await withTransaction(async (client) => {
+    // Lock order: per-user activation lock and the checkout chain's rows first, then this row.
+    // Settling two sessions of one chain at the same time then queues instead of deadlocking.
+    const target = await client.query(
+      `
+        select id, user_id
+        from public.subscription_payment_sessions
+        where merchant_order_id = $1
+           or midtrans_order_id = $1
+           or (provider_reference is not null and provider_reference = $2)
+        limit 1
+      `,
+      [lookupOrderId, lookupProviderRef],
+    );
+    if (target.rows[0]) {
+      await lockCheckoutChainForSettlement(client, {
+        userId: String(target.rows[0].user_id),
+        sessionId: String(target.rows[0].id),
+      });
+    }
     const sessionResult = await client.query(
       `
         select *

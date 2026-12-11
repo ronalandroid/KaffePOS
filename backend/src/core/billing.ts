@@ -289,7 +289,45 @@ export async function prepareSubscriptionCheckout(
     return session;
   }
 
-  if (pending.rows.length > 0) {
+  const supersedeIds = pending.rows.map((row) => String(row.id));
+  // A session that superseded others and then failed (the Mayar create or the store write failed)
+  // left the chain without an open successor, while an older link the payer already saw stays
+  // payable. Link such a failed session to the new one, so the retry joins the same chain and
+  // holdDuplicateCheckoutPayment still credits only one payment for the whole purchase. A store
+  // failure also leaves a live Mayar link, so a failed session without a predecessor is linked too,
+  // as long as its link could still be paid.
+  const failedIds = input.supersededBySessionId
+    ? (await client.query(
+      `
+        select id
+        from public.subscription_payment_sessions
+        where user_id = $1
+          and plan = $2
+          and billing_cycle = $3
+          and subscription_id is null
+          and transaction_status = 'create_failed'
+          and coalesce(metadata->>'supersededBySessionId', '') = ''
+          and created_at > now() - ($4::int || ' minutes')::interval
+      `,
+      [
+        input.userId,
+        input.plan,
+        input.billingCycle,
+        env.MAYAR_PAYMENT_DUE_MINUTES + SUBSCRIPTION_CHECKOUT_CREATING_LEASE_MINUTES,
+      ],
+    )).rows.map((row) => String(row.id))
+    : [];
+
+  if (supersedeIds.length > 0 || failedIds.length > 0) {
+    // Row locks in id order, the same order settlement uses (lockCheckoutChainForSettlement), so a
+    // checkout and a settlement touching the same sessions wait for each other instead of deadlocking.
+    await client.query(
+      `select id from public.subscription_payment_sessions where id = any($1::uuid[]) order by id for update`,
+      [[...supersedeIds, ...failedIds]],
+    );
+  }
+
+  if (supersedeIds.length > 0) {
     // Local status only: the old Mayar link stays payable. supersededBySessionId links the old and
     // new session into one checkout chain, so holdDuplicateCheckoutPayment credits only one paid
     // session per chain and holds a second payment for manual review.
@@ -307,7 +345,26 @@ export async function prepareSubscriptionCheckout(
         where id = any($1::uuid[])
           and subscription_id is null
       `,
-      [pending.rows.map((row) => row.id), input.supersededBySessionId ?? null],
+      [supersedeIds, input.supersededBySessionId ?? null],
+    );
+  }
+
+  if (failedIds.length > 0) {
+    // Status stays failed: only the chain link is added.
+    await client.query(
+      `
+        update public.subscription_payment_sessions
+        set
+          metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
+            'supersededBySessionId', $2::text,
+            'linkedAfterFailureAt', now()
+          ),
+          updated_at = now()
+        where id = any($1::uuid[])
+          and subscription_id is null
+          and coalesce(metadata->>'supersededBySessionId', '') = ''
+      `,
+      [failedIds, input.supersededBySessionId],
     );
   }
 
@@ -358,32 +415,8 @@ export async function prepareSubscriptionCheckout(
 /** Longest supersede chain holdDuplicateCheckoutPayment follows. */
 const CHECKOUT_CHAIN_MAX_DEPTH = 20;
 
-/**
- * Called for a paid checkout session before activatePaidSubscription credits it.
- *
- * Sessions that superseded one another (metadata.supersededBySessionId, written by
- * prepareSubscriptionCheckout) are one purchase: the payer changed the voucher or amount and got a
- * new link, but every older Mayar link stays payable. Only the first paid session of such a chain
- * is credited. A later payment in the same chain is not added as a second period: the session is
- * marked metadata.manualReview = 'duplicate_checkout_payment' and logged, so an admin can refund it
- * or credit it by hand with /api/admin/subscriptions/activate. Holding is the safe default because
- * proration and refunds are not decided yet, and the money stays recorded on the session (paid_at).
- *
- * When the session is credited, the other still-open sessions of its chain are closed, so a later
- * checkout does not reuse one of them and turn a new purchase into a held duplicate.
- *
- * Takes the per-user activation lock that activatePaidSubscription also takes, so two sessions of
- * one chain settled at the same time are checked one after the other.
- */
-export async function holdDuplicateCheckoutPayment(
-  client: PoolClient,
-  input: { userId: string; sessionId: string; paymentRef: string },
-): Promise<{ held: boolean; duplicateOfSessionId: string | null }> {
-  await client.query(
-    `select pg_advisory_xact_lock(hashtextextended('subscription-activation:' || $1::text, 0))`,
-    [input.userId],
-  );
-
+/** Every session of the checkout chain `sessionId` belongs to, itself included, oldest first. */
+async function readCheckoutChain(client: Pick<PoolClient, 'query'>, input: { userId: string; sessionId: string }) {
   const chain = await client.query(
     `
       with recursive chain(id, depth) as (
@@ -406,12 +439,68 @@ export async function holdDuplicateCheckoutPayment(
       select distinct s.id, s.subscription_id, s.internal_status, s.transaction_status, s.created_at
       from chain c
       join public.subscription_payment_sessions s on s.id = c.id
-      where s.id <> $1::uuid
       order by s.created_at asc
     `,
     [input.sessionId, input.userId, CHECKOUT_CHAIN_MAX_DEPTH],
   );
-  const siblings = chain.rows as Record<string, unknown>[];
+  return chain.rows as Record<string, unknown>[];
+}
+
+/**
+ * Lock order for settling a subscription payment session. Call it before locking the session row
+ * itself. It takes the per-user activation advisory lock first (the same lock
+ * activatePaidSubscription takes), then locks every session row of the checkout chain in id order.
+ * Two settlements of one chain (two paid links, a webhook and a manual check) then run one after
+ * the other instead of each holding its own row and waiting for the other's. Returns the chain,
+ * read after the locks were taken.
+ */
+export async function lockCheckoutChainForSettlement(
+  client: Pick<PoolClient, 'query'>,
+  input: { userId: string; sessionId: string },
+): Promise<Record<string, unknown>[]> {
+  await client.query(
+    `select pg_advisory_xact_lock(hashtextextended('subscription-activation:' || $1::text, 0))`,
+    [input.userId],
+  );
+  const locked = new Set<string>();
+  // A checkout committed between the read and the lock can add a session to the chain, so read
+  // again after locking until no new session shows up.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const chain = await readCheckoutChain(client, input);
+    const unlocked = chain.map((row) => String(row.id)).filter((id) => !locked.has(id));
+    if (unlocked.length === 0) return chain;
+    await client.query(
+      `select id from public.subscription_payment_sessions where id = any($1::uuid[]) order by id for update`,
+      [unlocked],
+    );
+    unlocked.forEach((id) => locked.add(id));
+  }
+  return readCheckoutChain(client, input);
+}
+
+/**
+ * Called for a paid checkout session before activatePaidSubscription credits it.
+ *
+ * Sessions that superseded one another (metadata.supersededBySessionId, written by
+ * prepareSubscriptionCheckout) are one purchase: the payer changed the voucher or amount and got a
+ * new link, but every older Mayar link stays payable. Only the first paid session of such a chain
+ * is credited. A later payment in the same chain is not added as a second period: the session is
+ * marked metadata.manualReview = 'duplicate_checkout_payment' and logged, so an admin can refund it
+ * or credit it by hand with /api/admin/subscriptions/activate. Holding is the safe default because
+ * proration and refunds are not decided yet, and the money stays recorded on the session (paid_at).
+ *
+ * When the session is credited, the other still-open sessions of its chain are closed, so a later
+ * checkout does not reuse one of them and turn a new purchase into a held duplicate.
+ *
+ * Locks through lockCheckoutChainForSettlement (activation lock, then the chain rows in id order),
+ * so two sessions of one chain settled at the same time are checked one after the other.
+ */
+export async function holdDuplicateCheckoutPayment(
+  client: PoolClient,
+  input: { userId: string; sessionId: string; paymentRef: string },
+): Promise<{ held: boolean; duplicateOfSessionId: string | null }> {
+  const chain = await lockCheckoutChainForSettlement(client, input);
+  const siblings = chain.filter((row) => String(row.id) !== input.sessionId);
   const credited = siblings.find((row) => row.subscription_id != null);
 
   if (credited) {
