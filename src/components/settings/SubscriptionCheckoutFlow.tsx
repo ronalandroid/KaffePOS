@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   CheckCircle2, ChevronLeft, ChevronRight, CreditCard,
   Loader2, Percent, ShieldCheck, WalletCards, X,
@@ -53,6 +54,81 @@ function stepTitle(step: FlowStep) {
   return 'Review Checkout';
 }
 
+const CTA_TRANSITION = 'transition-[transform,box-shadow,filter,opacity] motion-reduce:transition-none';
+const SECONDARY_TRANSITION = 'transition-[transform,background-color,opacity] motion-reduce:transition-none';
+
+interface PaymentMethodOptionProps {
+  selected: boolean;
+  onSelect: () => void;
+  icon: ReactNode;
+  label: string;
+  description: string;
+}
+
+function PaymentMethodOption({ selected, onSelect, icon, label, description }: PaymentMethodOptionProps) {
+  return (
+    <button type="button"
+      onClick={onSelect}
+      className={`flex items-center justify-between rounded-[24px] border-2 p-5 transition-[background-color,border-color,box-shadow] ${
+        selected
+          ? 'border-orange-400 bg-orange-50/70 shadow-md shadow-orange-100'
+          : 'border-slate-100 bg-white hover:border-slate-200'
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-4">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white border border-slate-100 shadow-sm">
+          {icon}
+        </div>
+        <div className="min-w-0 text-left">
+          <p className="text-sm font-black text-slate-800">{label}</p>
+          <p className="break-words text-[10px] font-bold uppercase text-slate-400">{description}</p>
+        </div>
+      </div>
+      {selected && <CheckCircle2 size={20} className="ml-3 shrink-0 text-orange-700" />}
+    </button>
+  );
+}
+
+function OrderSummaryRows({ quote }: { quote: SubscriptionBillingQuote }) {
+  return (
+    <>
+      <div className="flex items-center justify-between text-sm">
+        <span className="font-bold text-slate-500">Paket {quote.planName}</span>
+        <span className="font-black text-slate-800">{formatRupiah(quote.subtotal)}</span>
+      </div>
+      <div className="flex items-center justify-between text-sm">
+        <span className="font-bold text-slate-500">Durasi: {BILLING_CYCLE_LABELS[quote.billingCycle]}</span>
+        <span className="text-xs font-black text-slate-400">Terpilih</span>
+      </div>
+      <div className="flex flex-col gap-2 rounded-2xl bg-slate-50 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+        <span className="font-bold text-slate-500">Metode</span>
+        <span className="min-w-0 break-words font-black text-slate-800 sm:text-right">{quote.selectedPaymentMethod.label}</span>
+        <span className="shrink-0 text-xs font-black uppercase text-slate-400">MAYAR</span>
+      </div>
+
+      <div className="border-t border-slate-50 pt-4" />
+
+      <div className="flex items-center justify-between text-sm">
+        <span className="font-bold text-slate-500">Diskon</span>
+        <span className={`font-black ${quote.discount > 0 ? 'text-emerald-600' : 'text-slate-400'}`}>
+          {quote.discount > 0 ? `- ${formatRupiah(quote.discount)}` : 'Rp 0'}
+        </span>
+      </div>
+      <div className="flex items-center justify-between text-sm">
+        <span className="font-bold text-slate-500">Biaya Layanan</span>
+        <span className="font-black text-slate-800">{quote.adminFee > 0 ? formatRupiah(quote.adminFee) : 'Gratis'}</span>
+      </div>
+
+      <div className="kaffe-checkout-highlight mt-6 rounded-[24px] p-6 text-white">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-base font-black">Total Pembayaran</span>
+          <span className="break-words text-2xl font-black sm:text-3xl">{formatRupiah(quote.total)}</span>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onClose, toast }: Props) {
   const [step, setStep] = useState<FlowStep>('plan');
   const [selectedPlan, setSelectedPlan] = useState<PaidPlan>(plan);
@@ -64,6 +140,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
   const [appliedVoucher, setAppliedVoucher] = useState<string | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const voucherInputId = useId();
   const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' ? true : navigator.onLine);
 
   const methods = useMemo(() => groupSubscriptionPaymentMethods(), []);
@@ -248,7 +325,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
               return (
                 <div
                   key={item}
-                  className={`h-1.5 flex-1 rounded-full transition-all duration-500 ${active || done ? 'bg-orange-500' : 'bg-slate-100'}`}
+                  className={`h-1.5 flex-1 rounded-full transition-colors duration-500 ${active || done ? 'bg-orange-500' : 'bg-slate-100'}`}
                 />
               );
             })}
@@ -277,7 +354,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
                         setAppliedVoucher(null);
                       }}
                       aria-label={`Pilih paket ${planDef.name}`}
-                      className={`relative flex flex-col rounded-[28px] border-2 p-5 text-left transition-all ${
+                      className={`relative flex flex-col rounded-[28px] border-2 p-5 text-left transition-[background-color,border-color,box-shadow] ${
                         active
                           ? 'border-orange-400 bg-orange-50/70 shadow-md shadow-orange-100'
                           : 'border-slate-100 bg-white hover:border-slate-200'
@@ -316,7 +393,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
                           setQuote(null);
                           setAppliedVoucher(null);
                         }}
-                        className={`min-w-0 rounded-2xl border-2 px-4 py-3 text-sm font-black transition-all ${
+                        className={`min-w-0 rounded-2xl border-2 px-4 py-3 text-sm font-black transition-[background-color,border-color,color,box-shadow] ${
                           active
                             ? 'border-orange-400 bg-white text-orange-800 shadow-sm shadow-orange-100'
                             : 'border-transparent bg-slate-200/50 text-slate-500 hover:bg-slate-200'
@@ -355,26 +432,14 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   {methods.qris.map((method) => (
-                    <button type="button"
+                    <PaymentMethodOption
                       key={method.id}
-                      onClick={() => setSelectedMethod(method.id)}
-                      className={`flex items-center justify-between rounded-[24px] border-2 p-5 transition-all ${
-                        selectedMethod === method.id
-                          ? 'border-orange-400 bg-orange-50/70 shadow-md shadow-orange-100'
-                          : 'border-slate-100 bg-white hover:border-slate-200'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-4">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white border border-slate-100 shadow-sm">
-                          <WalletCards size={20} className="text-slate-400" />
-                        </div>
-                        <div className="min-w-0 text-left">
-                          <p className="text-sm font-black text-slate-800">{method.label}</p>
-                          <p className="break-words text-[10px] font-bold uppercase text-slate-400">{method.description}</p>
-                        </div>
-                      </div>
-                      {selectedMethod === method.id && <CheckCircle2 size={20} className="ml-3 shrink-0 text-orange-700" />}
-                    </button>
+                      selected={selectedMethod === method.id}
+                      onSelect={() => setSelectedMethod(method.id)}
+                      icon={<WalletCards size={20} className="text-slate-400" />}
+                      label={method.label}
+                      description={method.description}
+                    />
                   ))}
                 </div>
               </div>
@@ -388,26 +453,14 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   {methods.virtualAccount.map((method) => (
-                    <button type="button"
+                    <PaymentMethodOption
                       key={method.id}
-                      onClick={() => setSelectedMethod(method.id)}
-                      className={`flex items-center justify-between rounded-[24px] border-2 p-5 transition-all ${
-                        selectedMethod === method.id
-                          ? 'border-orange-400 bg-orange-50/70 shadow-md shadow-orange-100'
-                          : 'border-slate-100 bg-white hover:border-slate-200'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-4">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white border border-slate-100 shadow-sm">
-                          <CreditCard size={20} className="text-slate-400" />
-                        </div>
-                        <div className="min-w-0 text-left">
-                          <p className="text-sm font-black text-slate-800">{method.shortLabel}</p>
-                          <p className="break-words text-[10px] font-bold uppercase text-slate-400">{method.description}</p>
-                        </div>
-                      </div>
-                      {selectedMethod === method.id && <CheckCircle2 size={20} className="ml-3 shrink-0 text-orange-700" />}
-                    </button>
+                      selected={selectedMethod === method.id}
+                      onSelect={() => setSelectedMethod(method.id)}
+                      icon={<CreditCard size={20} className="text-slate-400" />}
+                      label={method.shortLabel}
+                      description={method.description}
+                    />
                   ))}
                 </div>
               </div>
@@ -420,39 +473,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
                 <h4 className="text-xs font-black uppercase tracking-[0.2em] text-slate-400">Ringkasan Pesanan</h4>
 
                 <div className="mt-8 space-y-4">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-bold text-slate-500">Paket {quote.planName}</span>
-                    <span className="font-black text-slate-800">{formatRupiah(quote.subtotal)}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-bold text-slate-500">Durasi: {BILLING_CYCLE_LABELS[quote.billingCycle]}</span>
-                    <span className="text-xs font-black text-slate-400">Terpilih</span>
-                  </div>
-                  <div className="flex flex-col gap-2 rounded-2xl bg-slate-50 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-                    <span className="font-bold text-slate-500">Metode</span>
-                    <span className="min-w-0 break-words font-black text-slate-800 sm:text-right">{quote.selectedPaymentMethod.label}</span>
-                    <span className="shrink-0 text-xs font-black uppercase text-slate-400">MAYAR</span>
-                  </div>
-
-                  <div className="border-t border-slate-50 pt-4" />
-
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-bold text-slate-500">Diskon</span>
-                    <span className={`font-black ${quote.discount > 0 ? 'text-emerald-600' : 'text-slate-400'}`}>
-                      {quote.discount > 0 ? `- ${formatRupiah(quote.discount)}` : 'Rp 0'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-bold text-slate-500">Biaya Layanan</span>
-                    <span className="font-black text-slate-800">{quote.adminFee > 0 ? formatRupiah(quote.adminFee) : 'Gratis'}</span>
-                  </div>
-
-                  <div className="kaffe-checkout-highlight mt-6 rounded-[24px] p-6 text-white">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                      <span className="text-base font-black">Total Pembayaran</span>
-                      <span className="break-words text-2xl font-black sm:text-3xl">{formatRupiah(quote.total)}</span>
-                    </div>
-                  </div>
+                  <OrderSummaryRows quote={quote} />
                 </div>
 
                 <div className="mt-8">
@@ -467,7 +488,9 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
                   ) : (
                     <div className="flex flex-col gap-3 rounded-2xl border border-orange-100 bg-orange-50 p-4">
                       <div className="flex flex-col gap-2 sm:flex-row">
+                        <label htmlFor={voucherInputId} className="sr-only">Kode voucher</label>
                         <input
+                          id={voucherInputId}
                           value={voucherInput}
                           onChange={(e) => setVoucherInput(e.target.value.toUpperCase())}
                           placeholder="KODE VOUCHER"
@@ -522,10 +545,10 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
           {step === 'plan' && (
             <button type="button"
               onClick={() => setStep('method')}
-              className="kaffe-gradient-cta group flex h-14 w-full items-center justify-center gap-3 rounded-2xl px-6 text-sm font-black transition-all active:scale-[0.98]"
+              className={`kaffe-gradient-cta group flex h-14 w-full items-center justify-center gap-3 rounded-2xl px-6 text-sm font-black ${CTA_TRANSITION} active:scale-[0.98]`}
             >
               Lanjut Pilih Pembayaran
-              <ArrowRight size={20} className="transition-transform group-hover:translate-x-1" />
+              <ArrowRight size={20} className="transition-transform motion-reduce:transition-none group-hover:translate-x-1" />
             </button>
           )}
 
@@ -533,7 +556,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
             <div className="flex flex-col gap-3 sm:flex-row">
               <button type="button"
                 onClick={() => setStep('plan')}
-                className="flex h-14 flex-1 items-center justify-center gap-3 rounded-2xl border-2 border-slate-100 bg-white px-6 text-sm font-bold text-slate-500 transition-all active:scale-[0.98] hover:bg-slate-50"
+                className={`flex h-14 flex-1 items-center justify-center gap-3 rounded-2xl border-2 border-slate-100 bg-white px-6 text-sm font-bold text-slate-500 ${SECONDARY_TRANSITION} active:scale-[0.98] hover:bg-slate-50`}
               >
                 <ChevronLeft size={20} />
                 Kembali
@@ -541,14 +564,14 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
               <button type="button"
                 onClick={() => void goToReview()}
                 disabled={loadingQuote || !isOnline}
-                className="kaffe-gradient-cta group flex h-14 flex-[1.5] items-center justify-center gap-3 rounded-2xl px-6 text-sm font-black transition-all active:scale-[0.98] disabled:opacity-50"
+                className={`kaffe-gradient-cta group flex h-14 flex-[1.5] items-center justify-center gap-3 rounded-2xl px-6 text-sm font-black ${CTA_TRANSITION} active:scale-[0.98] disabled:opacity-50`}
               >
                 {loadingQuote ? (
                   <Loader2 size={20} className="animate-spin" />
                 ) : (
                   <>
                     Lanjut Review
-                    <ChevronRight size={20} className="transition-transform group-hover:translate-x-1" />
+                    <ChevronRight size={20} className="transition-transform motion-reduce:transition-none group-hover:translate-x-1" />
                   </>
                 )}
               </button>
@@ -560,7 +583,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
               <button type="button"
                 onClick={() => setStep('method')}
                 disabled={submitting}
-                className="flex h-14 flex-1 items-center justify-center gap-3 rounded-2xl border-2 border-slate-100 bg-white px-6 text-sm font-bold text-slate-500 transition-all active:scale-[0.98] disabled:opacity-50"
+                className={`flex h-14 flex-1 items-center justify-center gap-3 rounded-2xl border-2 border-slate-100 bg-white px-6 text-sm font-bold text-slate-500 ${SECONDARY_TRANSITION} active:scale-[0.98] disabled:opacity-50`}
               >
                 <ChevronLeft size={20} />
                 Ganti Metode
@@ -568,7 +591,7 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
               <button type="button"
                 onClick={() => void handlePay()}
                 disabled={submitting || !isOnline}
-                className="kaffe-gradient-cta group flex h-14 flex-[2] items-center justify-center gap-3 rounded-2xl px-6 text-sm font-black transition-all active:scale-[0.98] disabled:opacity-50"
+                className={`kaffe-gradient-cta group flex h-14 flex-[2] items-center justify-center gap-3 rounded-2xl px-6 text-sm font-black ${CTA_TRANSITION} active:scale-[0.98] disabled:opacity-50`}
               >
                 {submitting ? (
                   <Loader2 size={20} className="animate-spin" />
@@ -599,6 +622,11 @@ export default function SubscriptionCheckoutFlow({ open, plan, billingCycle, onC
           @keyframes subscription-modal-pop {
             from { opacity: 0; transform: translateY(18px) scale(0.98); }
             to { opacity: 1; transform: translateY(0) scale(1); }
+          }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .subscription-checkout-shell {
+            animation: none;
           }
         }
         .custom-scrollbar::-webkit-scrollbar {

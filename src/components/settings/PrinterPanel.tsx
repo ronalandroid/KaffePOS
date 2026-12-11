@@ -15,7 +15,75 @@ interface PrinterPanelProps {
   handleTestPrint: () => void;
 }
 
+type PrinterStatusKey = 'reconnecting' | 'connected' | 'idle';
+
+const PRINTER_STATUS_STYLES: Record<PrinterStatusKey, { card: string; iconBox: string; title: string; subtitle: string; subtitleText: string }> = {
+  reconnecting: {
+    card: 'bg-yellow-50 border-yellow-300',
+    iconBox: 'bg-yellow-100',
+    title: 'text-yellow-700',
+    subtitle: 'text-yellow-500',
+    subtitleText: 'Sedang menghubungkan ulang...',
+  },
+  connected: {
+    card: 'bg-green-50 border-green-300',
+    iconBox: 'bg-green-100',
+    title: 'text-green-700',
+    subtitle: 'text-green-500',
+    subtitleText: 'Terhubung',
+  },
+  idle: {
+    card: 'bg-slate-50 border-slate-200',
+    iconBox: 'bg-slate-100',
+    title: 'text-slate-500',
+    subtitle: 'text-slate-400',
+    subtitleText: 'Belum terhubung',
+  },
+};
+
+function getPrinterStatusKey(printer: UsePrinterReturn): PrinterStatusKey {
+  if (printer.reconnecting) return 'reconnecting';
+  if (printer.connected) return 'connected';
+  return 'idle';
+}
+
+function getPrinterStatusTitle(printer: UsePrinterReturn, status: PrinterStatusKey): string {
+  if (status === 'reconnecting') return 'Menghubungkan ulang...';
+  if (status === 'connected') return printer.printerName || 'Bluetooth Printer';
+  return 'Tidak terhubung';
+}
+
+function PrinterStatusIcon({ status }: { status: PrinterStatusKey }) {
+  if (status === 'reconnecting') {
+    return <div className="w-5 h-5 border-2 border-yellow-500 border-t-transparent rounded-full animate-spin"/>;
+  }
+  if (status === 'connected') return <Bluetooth size={20} className="text-green-600"/>;
+  return <BluetoothOff size={20} className="text-slate-400"/>;
+}
+
 export default function PrinterPanel({ printer, toast, canThermalPrint, canBrowserPrint, openLicenseSection, handleTestPrint }: PrinterPanelProps) {
+  const status = getPrinterStatusKey(printer);
+  const statusStyle = PRINTER_STATUS_STYLES[status];
+
+  const handleConnect = async () => {
+    if (!canThermalPrint) {
+      dispatchUpgradePrompt({
+        trigger: 'thermal_printer',
+        promptKey: 'feature:thermal_printer',
+        recommendedPlan: 'signature',
+        title: 'Printer thermal ada di paket Signature',
+        description: 'Upgrade untuk menghubungkan printer Bluetooth Classic atau USB saat outlet butuh alur cetak yang lebih cepat.',
+      });
+      return;
+    }
+    try {
+      const n = await printer.connectClassic();
+      toast.showToast('Terhubung: ' + n, 'success');
+    } catch (e:any) {
+      toast.showToast(e?.message || 'Gagal terhubung', 'error');
+    }
+  };
+
   return (
     <>
       {!canThermalPrint && (
@@ -30,37 +98,17 @@ export default function PrinterPanel({ printer, toast, canThermalPrint, canBrows
       )}
 
       {/* Status Card */}
-      <div className={`rounded-2xl p-4 border-2 ${
-        printer.reconnecting ? 'bg-yellow-50 border-yellow-300' :
-        printer.connected    ? 'bg-green-50 border-green-300' :
-                               'bg-slate-50 border-slate-200'
-      }`}>
+      <div className={`rounded-2xl p-4 border-2 ${statusStyle.card}`}>
         <div className="flex items-center gap-3">
-          <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-            printer.reconnecting ? 'bg-yellow-100' :
-            printer.connected    ? 'bg-green-100' : 'bg-slate-100'
-          }`}>
-            {printer.reconnecting
-              ? <div className="w-5 h-5 border-2 border-yellow-500 border-t-transparent rounded-full animate-spin"/>
-              : printer.connected
-                ? <Bluetooth size={20} className="text-green-600"/>
-                : <BluetoothOff size={20} className="text-slate-400"/>}
+          <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${statusStyle.iconBox}`}>
+            <PrinterStatusIcon status={status} />
           </div>
           <div className="flex-1">
-            <p className={`font-black text-sm ${
-              printer.reconnecting ? 'text-yellow-700' :
-              printer.connected    ? 'text-green-700' : 'text-slate-500'
-            }`}>
-              {printer.reconnecting ? 'Menghubungkan ulang...' :
-               printer.connected    ? printer.printerName || 'Bluetooth Printer' :
-                                     'Tidak terhubung'}
+            <p className={`font-black text-sm ${statusStyle.title}`}>
+              {getPrinterStatusTitle(printer, status)}
             </p>
-            <p className={`text-xs font-bold ${
-              printer.reconnecting ? 'text-yellow-500' :
-              printer.connected    ? 'text-green-500' : 'text-slate-400'
-            }`}>
-              {printer.reconnecting ? 'Sedang menghubungkan ulang...' :
-               printer.connected    ? 'Terhubung' : 'Belum terhubung'}
+            <p className={`text-xs font-bold ${statusStyle.subtitle}`}>
+              {statusStyle.subtitleText}
             </p>
           </div>
           {printer.connected && <div className="w-2.5 h-2.5 bg-green-500 rounded-full animate-pulse"/>}
@@ -75,24 +123,7 @@ export default function PrinterPanel({ printer, toast, canThermalPrint, canBrows
             </button>
           ) : (
             <button type="button"
-            onClick={async () => {
-              if (!canThermalPrint) {
-                  dispatchUpgradePrompt({
-                    trigger: 'thermal_printer',
-                    promptKey: 'feature:thermal_printer',
-                    recommendedPlan: 'signature',
-                    title: 'Printer thermal ada di paket Signature',
-                    description: 'Upgrade untuk menghubungkan printer Bluetooth Classic atau USB saat outlet butuh alur cetak yang lebih cepat.',
-                  });
-                  return;
-                }
-                try {
-                  const n = await printer.connectClassic();
-                  toast.showToast('Terhubung: ' + n, 'success');
-                } catch (e:any) {
-                  toast.showToast(e?.message || 'Gagal terhubung', 'error');
-                }
-              }}
+              onClick={() => void handleConnect()}
               disabled={printer.btReconnecting}
               className="flex-1 py-2.5 bg-slate-900 text-white font-bold rounded-xl flex items-center justify-center gap-2 active:scale-95 disabled:opacity-40 text-sm">
               {printer.btReconnecting
@@ -119,7 +150,7 @@ export default function PrinterPanel({ printer, toast, canThermalPrint, canBrows
       )}
 
       <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3">
-        <p className="text-blue-700 text-xs font-bold mb-1">ℹ️ Cara menghubungkan RPPO2N / MP-58 Pro</p>
+        <p className="text-blue-700 text-xs font-bold mb-1">Cara menghubungkan RPPO2N / MP-58 Pro</p>
         <p className="text-blue-600 text-xs">1. Pair printer di Android: Settings → Bluetooth → Scan → pilih printer (PIN: 0000)</p>
         <p className="text-blue-600 text-xs">2. Kembali ke app → klik "Hubungkan Printer"</p>
         <p className="text-blue-600 text-xs">3. App otomatis connect via Bluetooth Classic (SPP)</p>
@@ -132,7 +163,7 @@ export default function PrinterPanel({ printer, toast, canThermalPrint, canBrows
         </div>
         <p className="text-xs font-bold text-slate-400 mb-6 leading-relaxed">Printer WiFi atau browser print cocok untuk operasional ringan dan review struk dari desktop.</p>
         <button type="button" onClick={handleTestPrint}
-          className={`w-full py-4 border-2 font-black rounded-2xl flex items-center justify-center gap-3 active:scale-95 text-[12px] transition-all ${canBrowserPrint ? 'border-orange-100 text-[#FF6A00] hover:bg-orange-50' : 'border-slate-100 text-slate-300'}`}>
+          className={`w-full py-4 border-2 font-black rounded-2xl flex items-center justify-center gap-3 active:scale-95 text-[12px] transition-[transform,background-color] motion-reduce:transition-none ${canBrowserPrint ? 'border-orange-100 text-[#FF6A00] hover:bg-orange-50' : 'border-slate-100 text-slate-300'}`}>
           <Printer size={20}/> {canBrowserPrint ? 'Test Cetak Browser' : 'Upgrade Browser Print'}
         </button>
       </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { ToastType } from '@/types';
 import { Edit3, Loader2, Power, PowerOff, Search, UserPlus, Users } from 'lucide-react';
 import {
@@ -42,6 +42,7 @@ export default function CashierManagementSection({ toast }: Props) {
   const [cashiers, setCashiers] = useState<CashierAccount[]>([]);
   const [stores, setStores] = useState<StoreResponse[]>([]);
   const [query, setQuery] = useState('');
+  const searchId = useId();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
@@ -175,8 +176,10 @@ export default function CashierManagementSection({ toast }: Props) {
         </div>
 
         <div className="mt-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3">
-          <Search size={16} className="text-slate-400" />
+          <Search size={16} className="text-slate-400" aria-hidden="true" />
+          <label htmlFor={searchId} className="sr-only">Cari kasir</label>
           <input
+            id={searchId}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Cari nama, email, atau outlet"
