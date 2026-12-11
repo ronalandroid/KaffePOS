@@ -38,7 +38,7 @@ describe('browser receipt print', () => {
     await printReceiptBrowser({
       ...baseData,
       logoUrl: 'https://x.test/a.png" onerror="alert(document.cookie)',
-      logoPosition: 'center"><script>alert(1)</script>' as PrintData['logoPosition'],
+      logoPosition: 'center"><script>alert(1)</script>' as NonNullable<PrintData['logoPosition']>,
     });
 
     expect(written).not.toContain('onerror="alert');
