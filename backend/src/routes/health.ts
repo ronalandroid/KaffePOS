@@ -333,16 +333,19 @@ router.get('/health/db', async (_req, res) => {
       time: new Date().toISOString(),
     });
   } catch (error) {
+    // Public endpoint: the pg error can name the DB host, user or auth failure, so it only
+    // goes to the server log.
+    log('error', 'healthcheck.db_failed', { error: serializeError(error) });
     res.status(503).json({
       ok: false,
       latencyMs: Date.now() - startedAt,
-      error: serializeError(error),
       time: new Date().toISOString(),
     });
   }
 });
 
-router.get('/health/services', (_req, res) => {
+// Service topology lists per-service traffic, latencies and owned table names: admins only.
+router.get('/health/services', authenticate, requireAdmin, (_req, res) => {
   res.json({
     ok: true,
     service: env.SERVICE_NAME,
@@ -353,7 +356,7 @@ router.get('/health/services', (_req, res) => {
   });
 });
 
-router.get('/api/architecture/topology', (_req, res) => {
+router.get('/api/architecture/topology', authenticate, requireAdmin, (_req, res) => {
   res.json({
     ok: true,
     time: new Date().toISOString(),
