@@ -1,6 +1,15 @@
 import type { NextFunction, Request, Response } from 'express';
 import { createGzip } from 'node:zlib';
 
+// Streams (Server-Sent Events) and responses that opt out of transformation must reach the
+// client as they are written. Buffering them until res.end() meant the kitchen SSE stream,
+// which never ends, delivered nothing to any client that accepts gzip.
+function isStreamingResponse(res: Response) {
+  const contentType = String(res.getHeader('content-type') || '');
+  const cacheControl = String(res.getHeader('cache-control') || '');
+  return contentType.includes('text/event-stream') || cacheControl.includes('no-transform');
+}
+
 export function compression(req: Request, res: Response, next: NextFunction) {
   const acceptEncoding = req.headers['accept-encoding'] || '';
   
@@ -13,6 +22,12 @@ export function compression(req: Request, res: Response, next: NextFunction) {
   const chunks: Buffer[] = [];
 
   res.write = function (chunk: any, ...args: any[]): boolean {
+    if (isStreamingResponse(res)) {
+      res.write = originalWrite;
+      res.end = originalEnd;
+      for (const buffered of chunks.splice(0)) originalWrite(buffered);
+      return originalWrite(chunk, ...args);
+    }
     if (chunk) chunks.push(Buffer.from(chunk));
     return true;
   };
@@ -21,10 +36,11 @@ export function compression(req: Request, res: Response, next: NextFunction) {
     if (chunk) chunks.push(Buffer.from(chunk));
     
     const contentType = res.getHeader('content-type') as string || '';
-    const shouldCompress = 
-      contentType.includes('application/json') ||
+    const shouldCompress =
+      !isStreamingResponse(res) &&
+      (contentType.includes('application/json') ||
       contentType.includes('text/') ||
-      contentType.includes('application/javascript');
+      contentType.includes('application/javascript'));
 
     if (!shouldCompress || chunks.length === 0) {
       res.write = originalWrite;
