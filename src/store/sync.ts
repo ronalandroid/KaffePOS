@@ -5,6 +5,7 @@
 // binding is always initialised before it is read.
 import { useStore } from './index';
 import {
+  ApiError,
   checkoutTransaction,
   createCashFlow,
   createCashRegister,
@@ -43,6 +44,16 @@ import type { KitchenOrder, KitchenOrderStatus, StoreSettings, Transaction } fro
 interface PendingWrite { table: string; op: 'insert'|'update'|'delete'; data: Record<string, unknown>; id?: string }
 
 const activeFlushStores = new Set<string>();
+
+// Only failures that can succeed later belong in the offline queue: no connection
+// (status 0 or a non-ApiError), an expired session, rate limits and server errors.
+// Other 4xx answers (validation, permission, not found) will fail the same way on
+// every retry, so they must be shown to the user instead of queued.
+export function isRetryableSyncError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  const { status } = error;
+  return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
+}
 
 export function getPendingWrites(storeId: string | null): PendingWrite[] {
   if (!storeId) return [];
@@ -190,6 +201,7 @@ export async function flushPending() {
   });
 
   const remaining: PendingWrite[] = [];
+  const rejected: string[] = [];
   for (const pw of writes) {
     try {
       if (pw.table === 'menu_items') {
@@ -219,12 +231,22 @@ export async function flushPending() {
       // Log which offline write failed so a permanently-failing item isn't silently
       // requeued forever with no diagnostic trail.
       console.error('[KaffePOS] pending_write.flush_failed', { table: pw.table, op: pw.op, id: pw.id, error: e });
-      remaining.push(pw);
+      if (isRetryableSyncError(e)) {
+        remaining.push(pw);
+      } else {
+        // The server refused it (validation, permission, not found): retrying gives
+        // the same answer, so drop it and tell the user instead of retrying forever.
+        rejected.push(e instanceof Error ? e.message : String(e));
+      }
     }
   }
   savePendingWrites(storeId, remaining);
+  if (rejected.length > 0) {
+    const message = `${rejected.length} catatan offline ditolak server dan tidak tersimpan: ${rejected[0].replace(/[.\s]+$/, '')}. Periksa datanya lalu catat ulang.`;
+    import('@/utils/toast').then(m => m.showToast(message, 'error'));
+  }
   const finalOutbox = await getOfflineOutboxSummary(storeId);
-  const hasFailures = remaining.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
+  const hasFailures = remaining.length > 0 || rejected.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
   useStore.setState({
     syncing: false,
     pendingSyncCount: finalOutbox.total + remaining.length,

@@ -11,7 +11,7 @@ import type { CashFlowEntry, CashRegister, Expense } from '@/types';
 import type { AppSlice, CashSlice } from '../types';
 import { persistCache } from '../cache';
 import { markInserted } from '../dedupe';
-import { addPendingWrite } from '../sync';
+import { addPendingWrite, isRetryableSyncError } from '../sync';
 import { initialState } from '../defaults';
 
 export const createCashSlice: AppSlice<CashSlice> = (set, get) => ({
@@ -48,7 +48,12 @@ export const createCashSlice: AppSlice<CashSlice> = (set, get) => ({
           }));
           persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         }
-      } catch {
+      } catch (error) {
+        if (!isRetryableSyncError(error)) {
+          set(s => ({ expenses: s.expenses.filter(existing => existing.id !== optimisticId) }));
+          persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+          throw error;
+        }
         addPendingWrite(storeId, { table: 'expenses', op: 'insert', data: payload as unknown as Record<string, unknown> });
         import('@/utils/toast').then(m => m.showToast('Pengeluaran disimpan offline dan akan disinkronkan otomatis', 'success'));
         return;
@@ -61,13 +66,23 @@ export const createCashSlice: AppSlice<CashSlice> = (set, get) => ({
   },
 
   deleteExpense: async (id) => {
+    const removed = get().expenses.find(e => e.id === id);
     set(s => ({ expenses: s.expenses.filter(e => e.id !== id) }));
     if (get().storeId) {
       persistCache(get().storeId!, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
     }
     try {
       await removeExpense(id);
-    } catch {
+    } catch (error) {
+      if (!isRetryableSyncError(error)) {
+        if (removed) set(s => ({ expenses: [removed, ...s.expenses] }));
+        if (get().storeId) {
+          persistCache(get().storeId!, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+        }
+        const msg = (error instanceof Error && error.message) || 'Gagal menghapus pengeluaran. Coba lagi.';
+        import('@/utils/toast').then(m => m.showToast(msg, 'error'));
+        return;
+      }
       addPendingWrite(get().storeId, { table: 'expenses', op: 'delete', id, data: {} });
       import('@/utils/toast').then(m => m.showToast('Penghapusan pengeluaran dijadwalkan saat online kembali', 'success'));
     }
@@ -100,7 +115,12 @@ export const createCashSlice: AppSlice<CashSlice> = (set, get) => ({
           }));
           persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         }
-      } catch {
+      } catch (error) {
+        if (!isRetryableSyncError(error)) {
+          set(s => ({ cashFlow: s.cashFlow.filter(existing => existing.id !== optimisticId) }));
+          persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+          throw error;
+        }
         addPendingWrite(storeId, { table: 'cash_flow', op: 'insert', data: payload as unknown as Record<string, unknown> });
         import('@/utils/toast').then(m => m.showToast('Arus kas disimpan offline dan akan disinkronkan otomatis', 'success'));
         return;
@@ -139,7 +159,12 @@ export const createCashSlice: AppSlice<CashSlice> = (set, get) => ({
           }));
           persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         }
-      } catch {
+      } catch (error) {
+        if (!isRetryableSyncError(error)) {
+          set(s => ({ cashRegister: s.cashRegister.filter(existing => existing.id !== optimisticId) }));
+          persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+          throw error;
+        }
         addPendingWrite(storeId, { table: 'cash_register', op: 'insert', data: payload as unknown as Record<string, unknown> });
         import('@/utils/toast').then(m => m.showToast('Register kasir disimpan offline dan akan disinkronkan otomatis', 'success'));
         return;
@@ -184,7 +209,14 @@ export const createCashSlice: AppSlice<CashSlice> = (set, get) => ({
           }));
           persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         }
-      } catch {
+      } catch (error) {
+        if (!isRetryableSyncError(error)) {
+          set((s) => ({
+            cashRegister: s.cashRegister.map((item) => (item.id === id ? existingEntry : item)),
+          }));
+          persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+          throw error;
+        }
         addPendingWrite(storeId, {
           table: 'cash_register',
           op: 'update',

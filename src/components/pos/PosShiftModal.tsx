@@ -12,6 +12,11 @@ type Props = {
   toast: { showToast: (m: string, t?: 'success' | 'error' | 'warning' | 'info') => void };
 };
 
+function errorReason(error: unknown) {
+  const message = error instanceof Error ? error.message.trim() : '';
+  return message || 'Periksa koneksi lalu coba lagi.';
+}
+
 export default function PosShiftModal({ open, onClose, profile, toast }: Props) {
   const storeId = useStore((s) => s.storeId);
   const transactions = useStore((s) => s.transactions);
@@ -32,17 +37,13 @@ export default function PosShiftModal({ open, onClose, profile, toast }: Props) 
   const [saving, setSaving] = useState(false);
   const [shiftHistory, setShiftHistory] = useState<ShiftClosing[]>([]);
 
-  const todayIsoDate = new Date().toISOString().slice(0, 10);
+  // Compare in the device's local day. Slicing toISOString() gives the UTC day,
+  // which before 07:00 WIB is still yesterday.
   const todayString = new Date().toDateString();
 
   const todayRegister = useMemo(
-    () =>
-      cashRegister.find(
-        (r) =>
-          String(r.date).slice(0, 10) === todayIsoDate ||
-          new Date(r.date).toDateString() === todayString,
-      ) || null,
-    [cashRegister, todayIsoDate, todayString],
+    () => cashRegister.find((r) => new Date(r.date).toDateString() === todayString) || null,
+    [cashRegister, todayString],
   );
 
   useEffect(() => {
@@ -119,15 +120,15 @@ export default function PosShiftModal({ open, onClose, profile, toast }: Props) 
         });
       } else {
         await saveCashRegister({
-          date: todayIsoDate,
+          date: new Date().toISOString(),
           amount,
           note: 'Modal awal buka shift POS',
           opened_by: cashierName,
         });
       }
       toast.showToast(`Modal awal shift ${fRp(amount)} tersimpan.`, 'success');
-    } catch {
-      toast.showToast('Gagal menyimpan modal awal laci.', 'warning');
+    } catch (e) {
+      toast.showToast(`Modal awal belum tersimpan. ${errorReason(e)}`, 'error');
     } finally {
       setSaving(false);
     }
@@ -184,8 +185,8 @@ export default function PosShiftModal({ open, onClose, profile, toast }: Props) 
         'success',
       );
       setTab('shift');
-    } catch {
-      toast.showToast('Gagal mencatat mutasi kas laci.', 'error');
+    } catch (e) {
+      toast.showToast(`Kas ${ioType === 'in' ? 'masuk' : 'keluar'} belum tercatat. ${errorReason(e)}`, 'error');
     } finally {
       setSaving(false);
     }
