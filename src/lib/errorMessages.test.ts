@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { getRecipeSaveErrorMessage, normalizeUserFacingError } from './errorMessages';
+import { PAYLOAD_TOO_LARGE_MESSAGE, getRecipeSaveErrorMessage, normalizeUserFacingError } from './errorMessages';
 
 describe('user-facing error messages', () => {
+  it('explains a 413 even when a proxy returns an HTML body', () => {
+    expect(normalizeUserFacingError({ message: 'Request gagal (413)', status: 413 })).toBe(PAYLOAD_TOO_LARGE_MESSAGE);
+    expect(PAYLOAD_TOO_LARGE_MESSAGE).not.toMatch(/[!\u2014]/);
+  });
+
   it('hides generic backend/internal wording from users', () => {
     expect(normalizeUserFacingError({ message: 'Terjadi kesalahan di backend.', status: 500 })).toBe(
       'Terjadi gangguan pada server. Coba lagi beberapa saat.',
@@ -32,6 +37,18 @@ describe('user-facing error messages', () => {
     );
     expect(normalizeUserFacingError(new Error('Request timeout'))).toBe(
       'Koneksi ke server terlalu lama. Coba lagi beberapa saat.',
+    );
+  });
+
+  it('keeps actionable 403 messages and hides other 403 wording', () => {
+    expect(normalizeUserFacingError({ message: 'Masukkan kode MFA admin untuk sesi ini.', status: 403 })).toBe(
+      'Masukkan kode MFA admin untuk sesi ini.',
+    );
+    expect(normalizeUserFacingError({ message: 'Akun demo hanya untuk dilihat. Daftar akun gratis untuk mencoba fitur ini.', status: 403 })).toBe(
+      'Akun demo hanya untuk dilihat. Daftar akun gratis untuk mencoba fitur ini.',
+    );
+    expect(normalizeUserFacingError({ message: 'Role cashier tidak punya can_manage_users.', status: 403 })).toBe(
+      'Akses akun ini tidak diizinkan untuk tindakan tersebut.',
     );
   });
 

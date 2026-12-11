@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // src/components/settings/StoreProfilePanel.tsx — Brand & store identity settings
-import type { ChangeEvent, RefObject } from 'react';
+import { useEffect, useState, type ChangeEvent, type RefObject } from 'react';
 import { Coffee, Image, RotateCcw } from 'lucide-react';
 import { Inp, Sel } from './SettingsControls';
+import { LOGO_URL_HINT, isAllowedLogoHttpUrl, isCompleteLogoHttpUrl } from '@/lib/storeLogoUrl';
 
 interface StoreProfilePanelProps {
   form: any;
@@ -13,7 +14,44 @@ interface StoreProfilePanelProps {
   handleLogoUpload: (e: ChangeEvent<HTMLInputElement>) => void;
 }
 
+const linkPart = (logoUrl: unknown) => (typeof logoUrl === 'string' && !logoUrl.startsWith('data:') ? logoUrl : '');
+
 export default function StoreProfilePanel({ form, update, setForm, triggerSave, logoRef, handleLogoUpload }: StoreProfilePanelProps) {
+  // The link field is a draft: it is saved only once it is a complete http(s) link (or on
+  // blur), so a half-typed address never goes to the backend. Problems show under the field.
+  const [logoDraft, setLogoDraft] = useState(() => linkPart(form.logo_url));
+  const [logoHint, setLogoHint] = useState('');
+
+  useEffect(() => {
+    // Upload, Hapus Logo or a reload changed the saved logo: show what is saved now.
+    setLogoDraft(linkPart(form.logo_url));
+    setLogoHint('');
+  }, [form.logo_url]);
+
+  const changeLogoDraft = (value: string) => {
+    setLogoDraft(value);
+    if (isCompleteLogoHttpUrl(value)) {
+      setLogoHint('');
+      if (value.trim() !== form.logo_url) update('logo_url', value.trim());
+    }
+  };
+
+  const commitLogoDraft = () => {
+    const value = logoDraft.trim();
+    if (!value) {
+      setLogoHint('');
+      // Clearing the link removes a linked logo, never an uploaded one.
+      if (linkPart(form.logo_url)) update('logo_url', '');
+      return;
+    }
+    if (!isAllowedLogoHttpUrl(value)) {
+      setLogoHint(LOGO_URL_HINT);
+      return;
+    }
+    setLogoHint('');
+    if (value !== form.logo_url) update('logo_url', value);
+  };
+
   return (
     <>
       <div className="bg-white rounded-2xl border border-slate-100 p-4">
@@ -35,7 +73,7 @@ export default function StoreProfilePanel({ form, update, setForm, triggerSave, 
           </div>
         </div>
         <input ref={logoRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handleLogoUpload}/>
-        <Inp label="URL Logo (alternatif)" value={form.logo_url?.startsWith('data:')?'':form.logo_url} onChange={(v:string)=>update('logo_url',v)} placeholder="https://..."/>
+        <Inp label="URL Logo (alternatif)" value={logoDraft} onChange={changeLogoDraft} onBlur={commitLogoDraft} error={logoHint} placeholder="https://..."/>
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-100 p-4 space-y-3">

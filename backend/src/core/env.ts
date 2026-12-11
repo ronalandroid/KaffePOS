@@ -38,6 +38,20 @@ const subscriptionPaymentModeSchema = z.preprocess((value) => {
   return normalized === '' ? undefined : normalized;
 }, z.enum(['auto', 'manual', 'disabled', 'mayar_sandbox', 'mayar_production']).default('auto'));
 
+/**
+ * On/off flags read leniently: "true", "1", "yes" and "on" (any case, surrounding spaces ignored)
+ * mean on; anything else, including a typo, means off. A malformed flag must not stop the backend
+ * at boot. The parsed value stays the string 'true' | 'false' so existing checks keep working.
+ */
+export function parseEnvFlag(value: unknown): 'true' | 'false' {
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return value === 1 ? 'true' : 'false';
+  if (typeof value !== 'string') return 'false';
+  return ['true', '1', 'yes', 'on'].includes(value.trim().toLowerCase()) ? 'true' : 'false';
+}
+
+const envFlagSchema = z.preprocess(parseEnvFlag, z.enum(['true', 'false']));
+
 export const envSchema = z.object({
   SERVICE_NAME: z.string().trim().default('kaffepos-backend'),
   APP_VERSION: z.string().trim().default('1.0.0'),
@@ -48,10 +62,6 @@ export const envSchema = z.object({
   STAGING_PROFILE: z.string().trim().optional(),
   PORT: z.coerce.number().int().positive().default(8787),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
-  INSFORGE_PROJECT_ID: z.string().trim().optional(),
-  INSFORGE_URL: z.string().trim().url().optional(),
-  INSFORGE_ANON_KEY: z.string().trim().optional(),
-  INSFORGE_API_KEY: z.string().trim().optional(),
   DATABASE_URL: z.string().trim().optional(),
   DB_HOST: z.string().trim().default('localhost'),
   DB_PORT: z.coerce.number().int().positive().default(5432),
@@ -105,6 +115,10 @@ export const envSchema = z.object({
   // Public webhook URL registered in Mayar (defaults to API_BASE_URL + MAYAR_WEBHOOK_PATH).
   MAYAR_CALLBACK_URL: z.string().trim().url().optional(),
   MAYAR_PAYMENT_DUE_MINUTES: z.coerce.number().int().positive().default(60),
+  // POS QRIS (a cafe's customer paying a sale through Mayar). Off by default: every POS QRIS
+  // payment would settle into KaffePOS's single Mayar account, not the cafe's. Subscription
+  // payments are not affected by this flag.
+  POS_QRIS_ENABLED: envFlagSchema,
   SUBSCRIPTION_PAYMENT_MODE: subscriptionPaymentModeSchema,
   AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
   AUTH_LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
@@ -120,6 +134,9 @@ export const envSchema = z.object({
   CORS_ORIGIN: z.string().trim().optional(),
   ADMIN_EMAILS: z.string().trim().optional(),
   STAGING_REPAIR_TOKEN: z.string().trim().optional(),
+  // The staging smoke-data repair endpoint resets passwords, so it only exists when this is
+  // explicitly 'true' on a disposable staging deployment. Never set it on the live API.
+  STAGING_REPAIR_ENABLED: envFlagSchema,
   SENTRY_DSN: z.string().trim().optional(),
   SENTRY_ENVIRONMENT: z.string().trim().optional(),
   SENTRY_TRACES_SAMPLE_RATE: z.string().trim().optional(),

@@ -3,9 +3,11 @@ import { Link, Navigate } from 'react-router-dom';
 import { CreditCard, Loader2, RefreshCw } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
+  ADMIN_MFA_SESSION_REQUIRED_MESSAGE,
   activateAdminSubscription,
   cancelAdminSubscription,
   getAdminSubscriptionOverview,
+  verifyAdminMfa,
 } from '@/lib/backendApi';
 import { ADMIN_EMAILS, isAdminEmail } from '@/lib/admin';
 import { isAdminCommissionEnabled } from '@/lib/config/feature-flags';
@@ -52,13 +54,21 @@ type ProfileRow = {
 const TABS = ['activate', 'subscriptions', 'history'] as const;
 const ADMIN_PLAN_IDS = ACTIVE_SUBSCRIPTION_PLAN_IDS;
 
-async function activateSubscriptionForAdmin(userId: string, plan: string, billingCycle: string, amount: number, note: string) {
+async function activateSubscriptionForAdmin(
+  userId: string,
+  plan: string,
+  billingCycle: string,
+  amount: number,
+  note: string,
+  extendFromCurrentExpiry = false,
+) {
   await activateAdminSubscription({
     userId,
     plan,
     billingCycle,
     paymentAmount: amount,
     paymentNote: note,
+    extendFromCurrentExpiry,
   });
 }
 
@@ -80,6 +90,11 @@ export default function AdminPanel() {
     paymentNote: '',
   });
 
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
+
   const refreshData = async () => {
     setLoading(true);
     try {
@@ -87,8 +102,31 @@ export default function AdminPanel() {
       setProfiles(data.profiles || []);
       setSubscriptions(data.subscriptions || []);
       setPaymentHistory(data.paymentHistory || []);
+      setMfaRequired(false);
+    } catch (error) {
+      // Admin routes need a TOTP or backup code once per login session.
+      if (error instanceof Error && error.message === ADMIN_MFA_SESSION_REQUIRED_MESSAGE) {
+        setMfaRequired(true);
+        return;
+      }
+      throw error;
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleVerifyMfa = async () => {
+    setVerifyingMfa(true);
+    setMfaError(null);
+    try {
+      await verifyAdminMfa(mfaCode.trim());
+      setMfaCode('');
+      setMfaRequired(false);
+      await refreshData();
+    } catch (error) {
+      setMfaError(error instanceof Error ? error.message : 'Kode belum bisa dicek. Coba lagi.');
+    } finally {
+      setVerifyingMfa(false);
     }
   };
 
@@ -150,6 +188,43 @@ export default function AdminPanel() {
   }
 
 
+  if (mfaRequired) {
+    return (
+      <div className="min-h-[100dvh] bg-slate-100 px-4 py-12">
+        <form
+          className="mx-auto max-w-md rounded-[20px] border border-slate-200 bg-white p-6 shadow-sm"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleVerifyMfa();
+          }}
+        >
+          <h1 className="text-xl font-black text-slate-900">Verifikasi admin</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Masukkan kode 6 digit dari aplikasi autentikator kamu, atau salah satu backup code. Kode ini diminta sekali untuk setiap sesi login.
+          </p>
+          <label htmlFor="admin-mfa-code" className="mt-5 block text-sm font-bold text-slate-700">Kode MFA</label>
+          <input
+            id="admin-mfa-code"
+            value={mfaCode}
+            onChange={(event) => setMfaCode(event.target.value)}
+            autoComplete="one-time-code"
+            inputMode="text"
+            className="mt-1 w-full rounded-2xl border border-slate-200 px-4 py-3 text-base outline-none focus:border-slate-900"
+          />
+          {mfaError && <p className="mt-3 text-sm font-bold text-red-700">{mfaError}</p>}
+          <button
+            type="submit"
+            disabled={verifyingMfa || mfaCode.trim().length < 6}
+            className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-sm font-black text-white disabled:opacity-60"
+          >
+            {verifyingMfa && <Loader2 size={16} className="animate-spin" />}
+            Verifikasi kode
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   const handleActivate = async () => {
     setSaving(true);
     setFeedback(null);
@@ -185,6 +260,7 @@ export default function AdminPanel() {
         row.billing_cycle,
         row.payment_amount || getPlanPrice(row.plan, row.billing_cycle),
         'Perpanjangan dari panel admin',
+        true,
       );
       setFeedback({ type: 'success', message: 'Langganan berhasil diperpanjang.' });
       await refreshData();
@@ -263,14 +339,14 @@ export default function AdminPanel() {
                 onClick={() => {
                   setFeedback({
                     type: 'success',
-                    message: 'Sandbox siap. Buka POS, buat order kecil, pilih QRIS, lalu selesaikan via Mayar sandbox.',
+                    message: 'QRIS di kasir tidak aktif saat peluncuran. Uji Mayar sandbox lewat pembayaran langganan: buka Pengaturan, bagian Billing dan Langganan, pilih paket, lalu bayar di halaman Mayar sandbox.',
                   });
-                  window.open('/?tab=pos&paymentSandbox=1', '_blank', 'noopener,noreferrer');
+                  window.open('/', '_blank', 'noopener,noreferrer');
                 }}
                 className="inline-flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50 px-4 py-2 text-sm font-black text-orange-600"
               >
                 <CreditCard size={16} />
-                Test Payment Sandbox
+                Uji pembayaran langganan
               </button>
             )}
           </div>

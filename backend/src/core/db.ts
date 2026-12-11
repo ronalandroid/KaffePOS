@@ -15,7 +15,6 @@ type DatabaseSslEnv = Pick<Env, 'DB_SSL' | 'DB_SSL_REJECT_UNAUTHORIZED' | 'DB_SS
 export function isManagedTlsDatabaseUrl(connectionString?: string): boolean {
   if (!connectionString) return false;
   return (
-    /\.database\.insforge\.app(?::\d+)?(?:\/|$)/i.test(connectionString) ||
     /[?&]sslmode=(?:require|verify-ca|verify-full)(?:&|$)/i.test(connectionString)
   );
 }
@@ -77,7 +76,13 @@ export async function withTransaction<T>(runner: (client: PoolClient) => Promise
   try {
     await client.query('begin');
     const result = await runner(client);
-    await client.query('commit');
+    const commitResult = await client.query('commit');
+    // Postgres answers COMMIT with ROLLBACK (and no error) when a statement inside the
+    // transaction failed and the error was swallowed. Treat that as a failure so callers
+    // never report success for writes that were thrown away.
+    if (commitResult?.command === 'ROLLBACK') {
+      throw new Error('Database transaction was rolled back at commit because an earlier statement failed.');
+    }
     return result;
   } catch (error) {
     await client.query('rollback');

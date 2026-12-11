@@ -1,7 +1,7 @@
 # ☕ KaffePOS v2 — Cloud-Native Coffee Shop & F&B Operating System
 
 [![CI](https://github.com/ronalandroid/KaffePOS/actions/workflows/ci.yml/badge.svg)](https://github.com/ronalandroid/KaffePOS/actions/workflows/ci.yml)
-[![InsForge Cloud](https://img.shields.io/badge/Backend-InsForge_Cloud_PostgreSQL-0F766E?style=flat-square)](https://insforge.dev)
+[![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-0F766E?style=flat-square)](https://www.postgresql.org)
 [![Mayar API v2](https://img.shields.io/badge/Payments-Mayar_API_v2-EA580C?style=flat-square)](https://docs.mayar.id)
 [![Platform](https://img.shields.io/badge/Platform-Web_PWA_%7C_Android_APK-2563EB?style=flat-square)](https://kaffepos.my.id)
 [![Commercial Readiness](https://img.shields.io/badge/Commercial_Readiness-9.8%2F10-16A34A?style=flat-square)](docs/PRODUCTION_READINESS_REPORT_2026_05_14.md)
@@ -12,7 +12,7 @@
 
 ## 📖 About KaffePOS v2
 
-**KaffePOS v2** adalah sistem kasir (Point of Sale) dan manajemen operasional F&B berstandar komersial yang dirancang khusus untuk kedai kopi (coffee shop), kafe, bakery, dan bisnis kuliner modern di Indonesia. KaffePOS menggabungkan kecepatan operasional kasir **offline-first** dengan sinkronisasi real-time ke **InsForge Cloud PostgreSQL** dan pembayaran digital otomatis melalui **Mayar Headless API v2**.
+**KaffePOS v2** adalah sistem kasir (Point of Sale) dan manajemen operasional F&B berstandar komersial yang dirancang khusus untuk kedai kopi (coffee shop), kafe, bakery, dan bisnis kuliner modern di Indonesia. KaffePOS menggabungkan kecepatan operasional kasir **offline-first** dengan sinkronisasi ke server **PostgreSQL** KaffePOS dan pembayaran digital otomatis melalui **Mayar Headless API v2**.
 
 ### ✨ Fitur Utama (Core Capabilities)
 
@@ -214,9 +214,9 @@ The repair command reads ignored local staging env files, requires `STAGING_PROF
 - **Session Management:** Custom (SHA-256 token hashing)
 
 ### Infrastructure & Cloud Services
-- **Cloud Backend & Database:** InsForge Cloud PostgreSQL (`849uckhn.ap-southeast.insforge.app`, 46 tables with full RLS + 160+ indexes) & InsForge Edge Functions (`@insforge/sdk`)
+- **Backend & Database:** Express API dan PostgreSQL yang di-host sendiri di Coolify (backup harian terjadwal)
 - **Payment Gateway:** Mayar Headless API v2 (`https://api.mayar.id/hl/v2` production / `https://api.mayar.io/hl/v2` sandbox)
-- **CDN & Storage:** Cloudflare CDN & R2 / InsForge Storage
+- **CDN & Storage:** Cloudflare CDN & R2
 - **Transactional Email:** Resend
 - **Analytics & Observability:** Google Analytics 4, Microsoft Clarity, Sentry Error Tracking & Custom Database APM
 - **AI Engine:** Google Gemini (backend proxy)

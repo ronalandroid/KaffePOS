@@ -10,7 +10,6 @@ import {
   serializeError,
   authenticate,
   requireAdmin,
-  getDatabaseProviderSummary,
 } from '../core';
 import { envDeprecations } from '../core/env';
 import { validateBackendDeploymentConfig } from '../lib/deploymentReadiness';
@@ -99,7 +98,7 @@ export type SystemStatusPayload = {
   time: string;
   checks: {
     backend: { ok: boolean };
-    database: { ok: boolean; latencyMs?: number | null; provider?: 'insforge' | 'postgresql' };
+    database: { ok: boolean; latencyMs?: number | null; provider?: 'postgresql' };
     email: { ok: boolean; provider: string; fromEmail: string | null };
     payment: {
       ok: boolean;
@@ -171,7 +170,6 @@ function buildSystemStatusPayload(params: {
   const paymentReady = isPaymentConfigured();
   const paymentCommercialReady = isCommercialPaymentReady();
 
-  const dbProvider = getDatabaseProviderSummary();
 
   return {
     ok: params.ok,
@@ -184,7 +182,7 @@ function buildSystemStatusPayload(params: {
       database: {
         ok: params.databaseOk,
         latencyMs: params.databaseLatencyMs,
-        provider: dbProvider.provider,
+        provider: 'postgresql',
       },
       email: {
         ok: emailReady,
@@ -285,7 +283,6 @@ function getShuttingDown() {
 
 router.get('/health', async (_req, res) => {
   const startedAt = Date.now();
-  const dbProvider = getDatabaseProviderSummary();
   try {
     const db = await pool.query('select now() as now');
     res.json({
@@ -299,7 +296,7 @@ router.get('/health', async (_req, res) => {
       checks: {
         database: {
           ok: true,
-          provider: dbProvider.provider,
+          provider: 'postgresql',
           latencyMs: Date.now() - startedAt,
           time: db.rows[0]?.now ?? null,
         },
@@ -318,7 +315,7 @@ router.get('/health', async (_req, res) => {
       checks: {
         database: {
           ok: false,
-          provider: dbProvider.provider,
+          provider: 'postgresql',
           latencyMs: Date.now() - startedAt,
         },
       },
@@ -336,16 +333,19 @@ router.get('/health/db', async (_req, res) => {
       time: new Date().toISOString(),
     });
   } catch (error) {
+    // Public endpoint: the pg error can name the DB host, user or auth failure, so it only
+    // goes to the server log.
+    log('error', 'healthcheck.db_failed', { error: serializeError(error) });
     res.status(503).json({
       ok: false,
       latencyMs: Date.now() - startedAt,
-      error: serializeError(error),
       time: new Date().toISOString(),
     });
   }
 });
 
-router.get('/health/services', (_req, res) => {
+// Service topology lists per-service traffic, latencies and owned table names: admins only.
+router.get('/health/services', authenticate, requireAdmin, (_req, res) => {
   res.json({
     ok: true,
     service: env.SERVICE_NAME,
@@ -356,7 +356,7 @@ router.get('/health/services', (_req, res) => {
   });
 });
 
-router.get('/api/architecture/topology', (_req, res) => {
+router.get('/api/architecture/topology', authenticate, requireAdmin, (_req, res) => {
   res.json({
     ok: true,
     time: new Date().toISOString(),

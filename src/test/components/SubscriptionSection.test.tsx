@@ -105,4 +105,39 @@ describe('SubscriptionSection billing center', () => {
       'https://app.sandbox.midtrans.com/snap/v2/vtweb/test',
     );
   });
+  it('labels a cancelled trial auto-billing row as cancelled, not as waiting for payment', async () => {
+    vi.mocked(getSubscriptions).mockResolvedValueOnce({
+      currentSubscription: null,
+      subscriptions: [],
+      paymentHistory: [
+        {
+          id: 'ph_auto',
+          plan: 'kopi_susu',
+          billing_cycle: 'monthly',
+          amount: 49000,
+          payment_method: 'auto_billing',
+          paid_at: '2026-11-01T00:00:00.000Z',
+          status: 'cancelled',
+          payment_note: 'Dibatalkan. Setelah trial, akun kembali ke Secangkir gratis dan tidak ada tagihan.',
+        },
+      ],
+      pendingPayments: [],
+      paymentConfig: {
+        mode: 'mayar_sandbox',
+        provider: 'mayar',
+        mayarEnvironment: 'sandbox',
+        onlinePaymentAvailable: true,
+        manualActivationAvailable: true,
+        commerciallyReady: false,
+        message: 'Pembayaran tersedia.',
+        recommendedAction: 'Lanjutkan.',
+      },
+    });
+
+    renderSection();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Lihat Riwayat Pembayaran/i }));
+    expect(await screen.findByText('Dibatalkan')).toBeInTheDocument();
+    expect(screen.queryByText('Menunggu pembayaran')).not.toBeInTheDocument();
+  });
 });

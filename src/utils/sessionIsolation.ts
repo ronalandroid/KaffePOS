@@ -42,12 +42,22 @@ export function clearSessionStorage() {
   }
 }
 
+// Unsent work that must survive logout. Pending writes are keyed by store and the opening cash
+// queue carries storeId/userId per entry, so they only replay for an account that may write to
+// that store, and the server checks permissions again on replay. Deleting them on logout lost
+// sales-day data that had not reached the server yet.
+const UNSENT_WORK_KEY_PREFIXES = ['kpos_pending_writes_', 'kpos_opening_offline_queue'];
+
+export function isUnsentWorkKey(key: string) {
+  return UNSENT_WORK_KEY_PREFIXES.some(prefix => key.startsWith(prefix));
+}
+
 export function clearAppLocalStorage(preserveKeys: string[] = []) {
   try {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i) || '';
-      if (matchesAppKey(key) && !preserveKeys.includes(key)) {
+      if (matchesAppKey(key) && !preserveKeys.includes(key) && !isUnsentWorkKey(key)) {
         keysToRemove.push(key);
       }
     }

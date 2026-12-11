@@ -304,7 +304,7 @@ export function getServiceTopologySnapshot() {
 
   return {
     architecturePattern: 'Modular Microservice Mesh + Event-Driven Choreography',
-    gatewayVersion: 'v2.4-insforge-cloud',
+    gatewayVersion: 'v2.4',
     deploymentMode: activeTarget === 'all' ? 'unified-gateway-cluster' : `isolated-service:${activeTarget}`,
     totalBoundedServices: BOUNDED_MICROSERVICES.length,
     services,

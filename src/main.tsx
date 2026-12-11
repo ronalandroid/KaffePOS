@@ -17,6 +17,7 @@ import { initCriticalStorageBackupBridge, persistCriticalStorageBackup, restoreC
 import { captureFrontendError, initFrontendErrorTracking } from './lib/errorTracking';
 import { applyDevicePerformanceHints } from './lib/devicePerformance';
 import { initStoreListeners } from '@/store';
+import { installChunkReloadHandler } from './lib/chunkReload';
 
 function registerOfflineShell() {
   if (import.meta.env.DEV) return;
@@ -62,6 +63,7 @@ function applyPersistedTheme() {
 
 async function bootstrap() {
   initFrontendErrorTracking();
+  if (!import.meta.env.DEV) installChunkReloadHandler();
   const hideSplash = async () => {
     try {
       if (Capacitor.isNativePlatform()) {

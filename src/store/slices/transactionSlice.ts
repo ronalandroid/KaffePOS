@@ -13,6 +13,7 @@ import { makeUniqueTransactionId, mergeKitchenOrder } from '../merge';
 import { markInserted } from '../dedupe';
 import { updateSyncIndicators } from '../sync';
 import { initialState } from '../defaults';
+import { assertDemoWriteAllowed } from '@/lib/demoAccount';
 
 export const createTransactionSlice: AppSlice<TransactionSlice> = (set, get) => ({
   transactions: initialState.transactions,
@@ -83,6 +84,7 @@ export const createTransactionSlice: AppSlice<TransactionSlice> = (set, get) => 
   }),
 
   saveTransaction: async (tx) => {
+    assertDemoWriteAllowed();
     const { storeId, isOnline } = get();
     if (!storeId) throw new Error('Store belum dimuat.');
     if (!isOnline && !canProcessPosPaymentOffline(tx.method)) {
@@ -231,6 +233,7 @@ export const createTransactionSlice: AppSlice<TransactionSlice> = (set, get) => 
 
   voidTransaction: async (id, reason, by) => {
     try {
+      assertDemoWriteAllowed();
       const storeId = get().storeId;
       if (!storeId) throw new Error('Store belum dimuat.');
       if (!get().isOnline) throw new Error('Void transaksi butuh koneksi internet agar stok kembali dengan benar.');

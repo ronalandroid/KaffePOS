@@ -14,13 +14,13 @@ export function AuthPreviewStage() {
             Preview operasional yang selalu tersambung
           </h2>
           <p className="mt-1.5 text-[12px] font-medium leading-5 text-slate-500">
-            UI web, mobile web, dan APK dibuat senada supaya tim tetap familiar di perangkat apa pun.
+            Tampilan di laptop, tablet, dan HP dibuat senada lewat browser, jadi tim tetap familiar di perangkat apa pun.
           </p>
         </div>
         <div className="hidden shrink-0 rounded-2xl border border-orange-100 bg-white/80 px-3 py-2 text-right shadow-sm xl:block">
-          <p className="text-[11px] font-bold text-slate-400">Sync status</p>
-          <p className="text-lg font-extrabold text-slate-900">99.9%</p>
-          <p className="text-[11px] font-semibold text-[#16A34A]">Real-time</p>
+          <p className="text-[11px] font-bold text-slate-400">Saat internet putus</p>
+          <p className="text-lg font-extrabold text-slate-900">Kasir tetap jalan</p>
+          <p className="text-[11px] font-semibold text-[#16A34A]">Sinkron saat online</p>
         </div>
       </div>
 

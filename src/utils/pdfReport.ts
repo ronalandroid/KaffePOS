@@ -1167,7 +1167,7 @@ async function buildProfessionalPDF(
       head: [['Tanggal', 'ID', 'Pelanggan', 'Kasir', 'Metode', 'Total']],
       body: recentTransactions.slice(0, 30).map((tx: any) => [
         dateShortLabel(tx.date),
-        cleanText(tx.id) || '-',
+        cleanText(tx.order_number || tx.id) || '-',
         cleanText(tx.customer_name) || 'Walk-in',
         cleanText(tx.cashier) || '-',
         cleanText(tx.method) || '-',

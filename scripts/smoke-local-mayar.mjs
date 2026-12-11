@@ -175,6 +175,9 @@ try {
       PORT: String(PORT),
       LOG_LEVEL: 'info',
       PAYMENT_INTEGRATION_ENABLED: 'true',
+      // POS QRIS is off in production (all money would land in KaffePOS's Mayar account). The
+      // smoke keeps the dormant code path tested; the default-off refusal is covered by unit tests.
+      POS_QRIS_ENABLED: 'true',
       PAYMENT_GATEWAY_PROVIDER: 'mayar',
       SUBSCRIPTION_PAYMENT_MODE: 'auto',
       MAYAR_ENVIRONMENT: 'sandbox',
@@ -205,12 +208,12 @@ try {
   // Owner account + store + one product
   const email = 'smoke-mayar@test.local';
   const password = 'SmokeMayar123!';
-  await api('/api/auth/register', {
+  const reg = await api('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify({ email, password, username: 'smokemayar', display_name: 'Smoke Mayar', store_name: 'Smoke Kopi' }),
   });
   const code = psql(`select code from public.email_verification_codes where email='${email}' order by created_at desc limit 1`);
-  await api('/api/auth/verification/confirm', { method: 'POST', body: JSON.stringify({ email, code }) });
+  await api('/api/auth/verification/confirm', { method: 'POST', body: JSON.stringify({ email, code, flowToken: reg.body?.verificationToken }) });
   const login = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
   const token = login.body?.accessToken;
   check('owner login', Boolean(token), `status=${login.status}`);

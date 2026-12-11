@@ -13,8 +13,23 @@ const stagingSmokeRepairSchema = z.object({
   cashierPassword: z.string().min(8),
 });
 
-function isStagingRepairEnabled() {
-  return env.NODE_ENV === 'staging' && ['minimal', 'payment'].includes(env.STAGING_PROFILE || '');
+type StagingRepairEnv = Pick<typeof env, 'NODE_ENV' | 'STAGING_PROFILE' | 'STAGING_REPAIR_ENABLED'>;
+
+/**
+ * The repair endpoint can reset passwords, so it needs an explicit opt-in flag on top of a
+ * staging NODE_ENV and smoke profile. It never exists in production, whatever the flag says.
+ */
+export function isStagingRepairEnabled(config: StagingRepairEnv = env) {
+  return config.NODE_ENV === 'staging'
+    && config.STAGING_REPAIR_ENABLED === 'true'
+    && ['minimal', 'payment'].includes(config.STAGING_PROFILE || '');
+}
+
+/** Only accounts this endpoint created itself may be updated; real accounts are refused. */
+export function assertStagingSmokeAccount(existing: Record<string, unknown> | undefined, expectedName: string) {
+  if (existing && existing.display_name !== expectedName) {
+    throw new ApiError(409, 'Email ini milik akun yang bukan akun smoke staging. Pakai email smoke lain.');
+  }
 }
 
 function getRepairToken() {
@@ -32,7 +47,7 @@ async function ensureOwner(input: { email: string; password: string }) {
     const email = normalizeEmail(input.email);
     const existing = await client.query(
       `
-        select c.user_id, p.id
+        select c.user_id, p.id, p.display_name
         from public.app_auth_credentials c
         full join public.profiles p on p.id = c.user_id
         where c.email = $1 or p.email = $1
@@ -40,6 +55,7 @@ async function ensureOwner(input: { email: string; password: string }) {
       `,
       [email],
     );
+    assertStagingSmokeAccount(existing.rows[0], 'Staging Smoke Owner');
     const userId = (existing.rows[0]?.user_id as string | undefined) || (existing.rows[0]?.id as string | undefined) || randomUUID();
     const username = await resolveUniqueUsername(client, email.split('@')[0] || 'staging_owner');
     const passwordHash = await bcrypt.hash(input.password, 12);
@@ -95,7 +111,7 @@ async function ensureCashier(input: { ownerId: string; storeId: string; email: s
     const email = normalizeEmail(input.email);
     const existing = await client.query(
       `
-        select c.user_id, p.id
+        select c.user_id, p.id, p.display_name
         from public.app_auth_credentials c
         full join public.profiles p on p.id = c.user_id
         where c.email = $1 or p.email = $1
@@ -103,6 +119,7 @@ async function ensureCashier(input: { ownerId: string; storeId: string; email: s
       `,
       [email],
     );
+    assertStagingSmokeAccount(existing.rows[0], 'Staging Smoke Cashier');
     const userId = (existing.rows[0]?.user_id as string | undefined) || (existing.rows[0]?.id as string | undefined) || randomUUID();
     const username = await resolveUniqueUsername(client, `${email.split('@')[0] || 'staging'}_cashier`);
     const passwordHash = await bcrypt.hash(input.password, 12);

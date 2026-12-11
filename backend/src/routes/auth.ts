@@ -2,7 +2,7 @@
  * Auth routes — register, login, verification, password reset, session, logout.
  * Extracted from monolith index.ts — exact same behavior.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Router, type Request } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -35,15 +35,32 @@ import {
 import { createOpaqueToken } from '../core/middleware';
 import { createSession, revokeUserSessions } from '../core/session';
 import {
-  createEmailCode,
   getResetLink,
+  hashEmailCodeFlowToken,
+  sendOwnerClaimOtpEmail,
   sendSignupOtpEmail,
   sendPasswordResetEmail,
   sendWelcomeEmail,
-  sendAccountLockoutEmail,
 } from '../core/email';
 import { handleReferralRegistration } from '../lib/affiliateWebhookHelper';
 import { writeAuditLog } from '../lib/auditLog';
+import { applySignupFlowData } from '../lib/signupFlowData';
+import { assertLoginNotLocked, clearFailedLogin, recordFailedLogin } from '../lib/loginLockout';
+import { getClientIp } from '../lib/clientIp';
+import {
+  OWNER_CLAIM_PURPOSE,
+  completeOwnerEmailClaim,
+  startOwnerEmailClaim,
+} from '../lib/ownerEmailClaim';
+import {
+  closeVerificationFlows,
+  countRecentLoginFlows,
+  findVerificationFlow,
+  LOGIN_FLOW_LIMIT,
+  reissueVerificationFlowCode,
+  startVerificationFlow,
+  VERIFICATION_FLOW_TTL_MINUTES,
+} from '../lib/emailVerificationFlow';
 import {
   getPermissionsForRole,
   normalizeUserRole,
@@ -128,10 +145,52 @@ const emailOnlySchema = z.object({
   email: z.string().trim().email(),
 });
 
+const resendVerificationSchema = emailOnlySchema.extend({
+  /** 'register' when the code screen follows a sign-up; 'login' when it follows a login attempt. */
+  intent: z.enum(['register', 'login']).optional(),
+  /** The token of the flow to send a new code for. Without it, a sign-up code is never resent. */
+  flowToken: z.string().trim().min(20).max(200).optional(),
+});
+
+/**
+ * Resend after a sign-up without the token of that sign-up. The answer does not depend on the
+ * email, so it does not tell whether an account or a pending sign-up exists.
+ */
+const RESEND_NEEDS_FLOW_MESSAGE =
+  'Kode baru hanya bisa dikirim dari layar pendaftaran yang memintanya. Daftar lagi dengan email dan password kamu untuk menerima kode baru.';
+const RESEND_LOGIN_MESSAGE = 'Kalau email ini punya akun yang belum terverifikasi, kode verifikasi baru sudah dikirim.';
+
 const verifyEmailSchema = z.object({
   email: z.string().trim().email(),
   code: z.string().trim().length(6),
+  /** The token returned with the code by register or resend; binds the code to this screen. */
+  flowToken: z.string().trim().min(20).max(200),
+  /** 'login' (code screen after a login attempt) only accepts the login code, never an owner sign-up code. */
+  intent: z.enum(['register', 'login']).optional(),
 });
+
+/** The referral code of a sign-up request (cookie or ?ref=), or null. */
+function readReferralCode(req: Request) {
+  const raw: unknown = req.cookies?.kpos_ref || req.query?.ref;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed && trimmed.length <= 100 ? trimmed : null;
+}
+
+const CODE_INVALID_MESSAGE = 'Kode verifikasi salah atau sudah kedaluwarsa. Tekan Kirim Ulang, lalu masukkan kode terbaru dari email.';
+
+async function sendVerificationCodeEmail(
+  purpose: 'signup' | typeof OWNER_CLAIM_PURPOSE,
+  email: string,
+  code: string,
+  storeName: string,
+) {
+  if (purpose === OWNER_CLAIM_PURPOSE) {
+    await sendOwnerClaimOtpEmail(email, code, storeName);
+    return;
+  }
+  await sendSignupOtpEmail(email, code, storeName);
+}
 
 const resetPasswordSchema = z.object({
   email: z.string().trim().email(),
@@ -139,75 +198,6 @@ const resetPasswordSchema = z.object({
   password: z.string().min(10),
 });
 
-
-async function ensureAccountLockoutTable(client = pool) {
-  await client.query(`
-    create table if not exists public.auth_account_lockouts (
-      email text primary key,
-      user_id uuid,
-      failed_attempts integer not null default 0,
-      locked_until timestamptz,
-      last_failed_at timestamptz,
-      notified_at timestamptz
-    )
-  `);
-}
-
-async function assertLoginNotLocked(email: string) {
-  await ensureAccountLockoutTable();
-  const result = await pool.query(
-    'select locked_until from public.auth_account_lockouts where email = $1 and locked_until > now() limit 1',
-    [email],
-  );
-  if (result.rows[0]?.locked_until) {
-    throw new ApiError(423, 'Akun terkunci sementara. Coba lagi dalam 15 menit.');
-  }
-}
-
-async function recordFailedLogin(email: string, userId: string | null, req: Request) {
-  await ensureAccountLockoutTable();
-  const result = await pool.query(
-    `
-      insert into public.auth_account_lockouts (email, user_id, failed_attempts, last_failed_at)
-      values ($1, $2, 1, now())
-      on conflict (email) do update set
-        user_id = coalesce(public.auth_account_lockouts.user_id, excluded.user_id),
-        failed_attempts = case
-          when public.auth_account_lockouts.locked_until is not null and public.auth_account_lockouts.locked_until > now() then public.auth_account_lockouts.failed_attempts
-          when public.auth_account_lockouts.last_failed_at < now() - interval '15 minutes' then 1
-          else public.auth_account_lockouts.failed_attempts + 1
-        end,
-        last_failed_at = now(),
-        locked_until = case
-          when public.auth_account_lockouts.locked_until is not null and public.auth_account_lockouts.locked_until > now() then public.auth_account_lockouts.locked_until
-          when public.auth_account_lockouts.last_failed_at >= now() - interval '15 minutes' and public.auth_account_lockouts.failed_attempts + 1 >= 5 then now() + interval '15 minutes'
-          else null
-        end,
-        notified_at = case
-          when public.auth_account_lockouts.last_failed_at >= now() - interval '15 minutes' and public.auth_account_lockouts.failed_attempts + 1 >= 5 then public.auth_account_lockouts.notified_at
-          else null
-        end
-      returning failed_attempts, locked_until, notified_at
-    `,
-    [email, userId],
-  );
-
-  await writeAuditLog({ userId, action: 'auth.failed_login', ip: req.ip, details: { email, failedAttempts: result.rows[0]?.failed_attempts ?? 1 } });
-
-  const lockedUntil = result.rows[0]?.locked_until ? new Date(result.rows[0].locked_until) : null;
-  if (lockedUntil && !result.rows[0]?.notified_at) {
-    await pool.query('update public.auth_account_lockouts set notified_at = now() where email = $1', [email]);
-    await writeAuditLog({ userId, action: 'auth.account_lockout', ip: req.ip, details: { email, lockedUntil: lockedUntil.toISOString() } });
-    await sendAccountLockoutEmail(email, lockedUntil).catch((error) => {
-      log('warn', 'auth.lockout_email_failed', { email, error: serializeError(error) });
-    });
-  }
-}
-
-async function clearFailedLogin(email: string) {
-  await ensureAccountLockoutTable();
-  await pool.query('delete from public.auth_account_lockouts where email = $1', [email]);
-}
 
 async function insertAuthNotification(
   client: Parameters<typeof insertNotification>[0],
@@ -235,11 +225,13 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
   try {
     const payload = authRegisterSchema.parse(req.body);
     const email = normalizeEmail(payload.email);
+    // Kept on this sign-up's flow too: a confirmed flow resets the referral to its own.
+    const referralCode = readReferralCode(req);
 
     const result = await withTransaction(async (client) => {
       const existingCredential = await client.query(
         `
-          select c.user_id, c.email_verified_at, p.username, p.display_name
+          select c.user_id, c.email_verified_at, p.username, p.display_name, p.role
           from public.app_auth_credentials c
           join public.profiles p on p.id = c.user_id
           where c.email = $1
@@ -252,10 +244,27 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         throw new ApiError(409, 'Email sudah terdaftar. Silakan login atau kirim ulang email verifikasi.');
       }
 
-      const userId = existingCredential.rows[0]?.user_id ?? randomUUID();
-      const resolvedUsername = await resolveUniqueUsername(client, payload.username);
       const displayName = payload.username.trim();
       const passwordHash = await bcrypt.hash(payload.password, 12);
+
+      if (existingCredential.rows[0] && existingCredential.rows[0].role === 'cashier') {
+        // An owner typed this email in as a cashier login that was never verified. Leave that
+        // login alone; the email moves to this new owner account only after the code sent to
+        // the inbox is confirmed.
+        const claimCode = await startOwnerEmailClaim(client, { email, passwordHash, displayName, referralCode });
+        return {
+          userId: null,
+          email,
+          code: claimCode.code,
+          flowToken: claimCode.flowToken,
+          flowExpiresAt: claimCode.flowExpiresAt,
+          purpose: OWNER_CLAIM_PURPOSE as typeof OWNER_CLAIM_PURPOSE,
+          storeName: displayName,
+        };
+      }
+
+      const userId = existingCredential.rows[0]?.user_id ?? randomUUID();
+      const resolvedUsername = await resolveUniqueUsername(client, payload.username);
 
       let createdStoreId: string | null = null;
 
@@ -293,44 +302,36 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         );
       }
 
-      await client.query(
-        `
-          insert into public.app_auth_credentials (
-            user_id,
-            email,
-            password_hash,
-            email_verified_at,
-            updated_at
-          ) values ($1, $2, $3, null, now())
-          on conflict (user_id) do update
-          set
-            email = excluded.email,
-            password_hash = excluded.password_hash,
-            email_verified_at = null,
-            updated_at = now()
-        `,
-        [userId, email, passwordHash],
-      );
-
-      await client.query(
-        `
-          update public.email_verification_codes
-          set consumed_at = now()
-          where email = $1
-            and purpose = 'signup'
-            and consumed_at is null
-        `,
-        [email],
-      );
-
       if (!existingCredential.rows[0]) {
+        await client.query(
+          `
+            insert into public.app_auth_credentials (
+              user_id,
+              email,
+              password_hash,
+              email_verified_at,
+              updated_at
+            ) values ($1, $2, $3, null, now())
+          `,
+          [userId, email, passwordHash],
+        );
+
         await activateSecangkirTrial(client, {
           userId,
           storeId: createdStoreId,
         });
       }
 
-      const code = await createEmailCode(client, email, 'signup');
+      // The password belongs to this sign-up flow. An unverified login that already exists for
+      // this email keeps its password and its other flows until a code is confirmed; then the
+      // password of the confirmed flow is set (verification/confirm).
+      const code = await startVerificationFlow(client, {
+        email,
+        purpose: 'signup',
+        passwordHash,
+        displayName,
+        referralCode,
+      });
       const profileResult = await client.query(
         `select display_name from public.profiles where id = $1 limit 1`,
         [userId],
@@ -340,21 +341,25 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         userId,
         email,
         code: code.code,
+        flowToken: code.flowToken,
+        flowExpiresAt: code.flowExpiresAt,
+        purpose: 'signup' as const,
         storeName: (profileResult.rows[0]?.display_name as string | null) ?? displayName,
       };
     });
 
-    await sendSignupOtpEmail(result.email, result.code, result.storeName);
+    await sendVerificationCodeEmail(result.purpose, result.email, result.code, result.storeName);
 
     // Track referral registration if referral code exists
-    const referralCode = req.cookies?.kpos_ref || req.query?.ref as string;
-    if (referralCode) {
+    if (referralCode && result.userId) {
       await handleReferralRegistration(pool, result.userId, referralCode);
     }
 
     res.status(201).json({
       success: true,
       needsVerification: true,
+      verificationToken: result.flowToken,
+      verificationExpiresAt: result.flowExpiresAt,
       message: 'Akun berhasil dibuat. Cek email untuk kode verifikasi.',
     });
   } catch (error) {
@@ -364,10 +369,47 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
 
 router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, res, next) => {
   try {
-    const payload = emailOnlySchema.parse(req.body);
+    const payload = resendVerificationSchema.parse(req.body);
     const email = normalizeEmail(payload.email);
 
     const result = await withTransaction(async (client) => {
+      // A new code for an existing flow needs that flow's token; it keeps the same flow (and its
+      // sign-up data) and leaves every other flow for this email alone.
+      const flow = payload.flowToken ? await findVerificationFlow(client, email, payload.flowToken) : null;
+      if (flow && payload.flowToken) {
+        const credential = await client.query(
+          `
+            select c.email_verified_at, p.display_name
+            from public.app_auth_credentials c
+            join public.profiles p on p.id = c.user_id
+            where c.email = $1
+            limit 1
+          `,
+          [email],
+        );
+        const row = credential.rows[0];
+        if (flow.purpose === 'signup' && (!row || row.email_verified_at)) {
+          return null;
+        }
+        const code = await reissueVerificationFlowCode(client, flow, payload.flowToken);
+        return {
+          code: code.code,
+          flowToken: code.flowToken,
+          flowExpiresAt: code.flowExpiresAt,
+          purpose: flow.purpose,
+          storeName: flow.display_name ?? (row?.display_name as string | null) ?? email.split('@')[0],
+          message: 'Kode verifikasi baru sudah dikirim.',
+        };
+      }
+
+      // A sign-up code is only resent with the token of that sign-up. Anyone else who knows the
+      // email gets the same answer whether or not an account or sign-up exists, and no code moves.
+      if (payload.intent === 'register') {
+        throw new ApiError(400, RESEND_NEEDS_FLOW_MESSAGE);
+      }
+
+      // From the login screen: a new flow for the existing unverified login. It carries no
+      // password, so confirming it only verifies the email of that login.
       const credential = await client.query(
         `
           select c.user_id, c.email_verified_at, p.display_name
@@ -380,33 +422,49 @@ router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, r
       );
 
       const row = credential.rows[0];
-      if (!row) {
-        throw new ApiError(404, 'Akun tidak ditemukan.');
-      }
-      if (row.email_verified_at) {
-        throw new ApiError(409, 'Email sudah terverifikasi. Silakan login.');
+      if (!row || row.email_verified_at) {
+        return null;
       }
 
-      await client.query(
-        `
-          update public.email_verification_codes
-          set consumed_at = now()
-          where email = $1
-            and purpose = 'signup'
-            and consumed_at is null
-        `,
-        [email],
-      );
+      // A screen that already has a login flow sends its token (handled above). Without one, only
+      // a few new flows per email are started; after that the answer is the same, with no email.
+      if (await countRecentLoginFlows(client, email) >= LOGIN_FLOW_LIMIT) {
+        return null;
+      }
 
-      const code = await createEmailCode(client, email, 'signup');
+      const code = await startVerificationFlow(client, { email, purpose: 'signup' });
       return {
         code: code.code,
+        flowToken: code.flowToken,
+        flowExpiresAt: code.flowExpiresAt,
+        purpose: 'signup' as const,
         storeName: (row.display_name as string | null) ?? email.split('@')[0],
+        message: RESEND_LOGIN_MESSAGE,
       };
     });
 
-    await sendSignupOtpEmail(email, result.code, result.storeName);
-    res.json({ success: true, message: 'Kode verifikasi baru sudah dikirim.' });
+    if (!result) {
+      if (payload.intent === 'register') {
+        throw new ApiError(400, RESEND_NEEDS_FLOW_MESSAGE);
+      }
+      // Same shape as a real resend, so the answer does not tell whether the email has an
+      // unverified account. This token belongs to no flow and never confirms anything.
+      res.json({
+        success: true,
+        verificationToken: randomBytes(32).toString('base64url'),
+        verificationExpiresAt: addMinutes(new Date(), VERIFICATION_FLOW_TTL_MINUTES).toISOString(),
+        message: RESEND_LOGIN_MESSAGE,
+      });
+      return;
+    }
+
+    await sendVerificationCodeEmail(result.purpose, email, result.code, result.storeName);
+    res.json({
+      success: true,
+      verificationToken: result.flowToken,
+      verificationExpiresAt: result.flowExpiresAt,
+      message: result.message,
+    });
   } catch (error) {
     next(error);
   }
@@ -417,54 +475,81 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
     const payload = verifyEmailSchema.parse(req.body);
     const email = normalizeEmail(payload.email);
 
+    // A code only counts on the screen that asked for it (flow token), and the login screen
+    // only takes the login code. An owner sign-up code requested by someone else for this
+    // email can therefore never be confirmed from a cashier's login code screen.
+    const allowedPurposes = payload.intent === 'login' ? ['signup'] : ['signup', OWNER_CLAIM_PURPOSE];
+
     const verified = await withTransaction(async (client) => {
       const codeResult = await client.query(
         `
-          select id
+          select id, purpose
           from public.email_verification_codes
           where email = $1
-            and purpose = 'signup'
+            and purpose = any($3::text[])
             and code = $2
+            and flow_token_hash = $4
             and consumed_at is null
             and expires_at > now()
           order by created_at desc
           limit 1
           for update
         `,
-        [email, payload.code],
+        [email, payload.code, allowedPurposes, hashEmailCodeFlowToken(payload.flowToken)],
       );
 
       if (!codeResult.rows[0]) {
-        throw new ApiError(400, 'Kode verifikasi tidak valid atau sudah kedaluwarsa.');
+        throw new ApiError(400, CODE_INVALID_MESSAGE);
       }
 
+      // The sign-up data (password, store name) comes only from the flow whose token and code
+      // were just matched, never from another sign-up for the same email.
+      const flow = await findVerificationFlow(client, email, payload.flowToken);
+      if (!flow || flow.purpose !== codeResult.rows[0].purpose) {
+        throw new ApiError(400, CODE_INVALID_MESSAGE);
+      }
+
+      if (codeResult.rows[0].purpose === OWNER_CLAIM_PURPOSE) {
+        const claimed = await completeOwnerEmailClaim(client, email, flow);
+        await insertAuthNotification(
+          client,
+          claimed.userId,
+          'Email terverifikasi',
+          'Akun KaffePOS kamu sudah aktif dan siap dipakai.',
+          'success',
+        );
+        return claimed;
+      }
+
+      // A sign-up flow sets the password chosen on that sign-up; a flow started from the login
+      // screen carries no password and only verifies the email of the existing login.
+      // A sign-up flow also resets name, username, store name, trial and referral to its own
+      // (applySignupFlowData), so nothing an earlier sign-up for this email chose survives.
       const credentialResult = await client.query(
         `
           update public.app_auth_credentials
-          set email_verified_at = now(), updated_at = now()
+          set email_verified_at = now(),
+              password_hash = coalesce($2, password_hash),
+              updated_at = now()
           where email = $1
           returning user_id
         `,
-        [email],
+        [email, flow.password_hash],
       );
 
       const credential = credentialResult.rows[0];
       if (!credential) {
         throw new ApiError(404, 'Akun tidak ditemukan.');
       }
+      const signupData = await applySignupFlowData(client, credential.user_id as string, flow);
 
-      await client.query(
-        `
-          update public.email_verification_codes
-          set consumed_at = now()
-          where id = $1
-        `,
-        [codeResult.rows[0].id],
-      );
+      // The email is verified: every other open flow and code for it (other sign-ups, a
+      // pending owner sign-up) is closed and can no longer change this login.
+      await closeVerificationFlows(client, email);
 
       const profileResult = await client.query(
         `
-          select display_name
+          select display_name, role
           from public.profiles
           where id = $1
           limit 1
@@ -483,10 +568,19 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
       return {
         userId: credential.user_id as string,
         storeName: (profileResult.rows[0]?.display_name as string | null) ?? email.split('@')[0],
+        isCashier: profileResult.rows[0]?.role === 'cashier',
+        referralCode: signupData.referralCode,
       };
     });
 
-    await sendWelcomeEmail(email, verified.storeName);
+    if (verified.referralCode) {
+      await handleReferralRegistration(pool, verified.userId, verified.referralCode);
+    }
+
+    // The welcome email walks an owner through setting up the store; a cashier has nothing to set up.
+    if (!('isCashier' in verified && verified.isCashier)) {
+      await sendWelcomeEmail(email, verified.storeName);
+    }
 
     res.json({
       success: true,
@@ -504,7 +598,7 @@ async function handleLogin(req: Request, res: any, next: any) {
     const isDemo = isDemoAccountEmail(email);
 
     if (!isDemo) {
-      await assertLoginNotLocked(email);
+      await assertLoginNotLocked(email, req);
     }
 
     const authResult = await withTransaction(async (client) => {
@@ -556,11 +650,15 @@ async function handleLogin(req: Request, res: any, next: any) {
         throw new ApiError(401, 'Email atau password salah.');
       }
 
-      if (!credential.email_verified_at) {
+      // A cashier login created by an owner works right away, unverified. That does not hold
+      // the email hostage: the real inbox owner can still sign up and take the email over by
+      // confirming a code sent to it (lib/ownerEmailClaim.ts). Owner accounts must verify first.
+      // Compared strictly: normalizeUserRole falls back to 'cashier' for unknown roles.
+      if (!credential.email_verified_at && credential.role !== 'cashier') {
         throw new ApiError(403, 'email_not_confirmed');
       }
 
-      await clearFailedLogin(email);
+      await clearFailedLogin(email, req, credential.user_id as string);
       if (!isDemo) {
         await revokeUserSessions(client, credential.user_id as string);
       }
@@ -583,7 +681,7 @@ async function handleLogin(req: Request, res: any, next: any) {
         'Login berhasil',
         'Sesi baru KaffePOS berhasil dibuat di perangkat kamu.',
         'info',
-        { ip: req.ip },
+        { ip: getClientIp(req) },
       );
 
       await syncProfileSubscriptionState(client, credential.user_id as string);
@@ -708,7 +806,8 @@ router.post('/api/auth/password/forgot', authEmailRateLimiter, async (req, res, 
       );
 
       const credential = credentialResult.rows[0];
-      if (!credential) {
+      // The shared demo accounts are view-only: never issue reset links or emails for them.
+      if (!credential || isDemoAccountEmail(email)) {
         return null;
       }
 
@@ -816,7 +915,7 @@ router.post('/api/auth/password/reset', authEmailRateLimiter, async (req, res, n
       return { userId: tokenRow.user_id as string };
     });
 
-    await writeAuditLog({ userId: resetResult.userId, action: 'auth.password_change', ip: req.ip, details: { email } });
+    await writeAuditLog({ userId: resetResult.userId, action: 'auth.password_change', ip: getClientIp(req), details: { email } });
 
     res.json({
       success: true,

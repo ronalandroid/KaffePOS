@@ -27,8 +27,9 @@ const checkoutItemSchema = z.object({
   variant: z.string().trim().optional().nullable(),
 });
 
-const checkoutSchema = z.object({
+export const checkoutSchema = z.object({
   id: z.string().uuid(),
+  order_number: z.string().trim().min(1).max(60).optional().nullable(),
   store_id: z.string().uuid(),
   date: z.string().datetime(),
   items: z.array(checkoutItemSchema).min(1),
@@ -50,13 +51,21 @@ const checkoutSchema = z.object({
   table_number: z.string().trim().optional().nullable(),
   pax: z.number().int().positive().optional(),
   open_bill_id: z.string().uuid().optional().nullable(),
+  // Set by the offline outbox when it replays a sale that was already paid on the device.
+  offline_replay: z.boolean().optional(),
+});
+
+const transactionListRangeSchema = z.object({
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional(),
 });
 
 router.get('/api/transactions', requirePermission('can_view_transaction_history'), async (req, res, next) => {
   try {
     const storeId = storeIdSchema.parse(req.query.storeId);
     const pagination = parsePaginationQuery(req.query, { defaultLimit: 500, maxLimit: 1000 });
-    const items = await TransactionService.listTransactions(storeId, req.authUser!.id, pagination);
+    const range = transactionListRangeSchema.parse({ from: req.query.from, to: req.query.to });
+    const items = await TransactionService.listTransactions(storeId, req.authUser!.id, pagination, range);
 
     res.json({
       items,

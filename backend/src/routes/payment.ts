@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { getClientIp } from '../lib/clientIp';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   ApiError,
@@ -11,18 +10,21 @@ import {
   log,
   withTransaction,
   activatePaidSubscription,
-  env,
+  holdDuplicateCheckoutPayment,
+  lockCheckoutChainForSettlement,
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
-  buildSubscriptionQuoteOrThrow,
-  ensureProfile,
-  syncProfileSubscriptionState,
-  getMayarWebhookUrl,
+  buildSubscriptionQuoteForUser,
 } from '../core';
+import { runSubscriptionCheckout } from '../lib/subscriptionCheckoutFlow';
 import { PaymentService, paymentCreateSchema } from '../services/PaymentService';
 import { createPaymentProvider, getActivePaymentProviderName } from '../payments/payment-provider.factory';
+import { requirePosQrisEnabled } from '../lib/posQris';
 
 const router = Router();
+
+/** Postgres SQLSTATE for deadlock_detected. */
+const DEADLOCK_DETECTED = '40P01';
 
 let subscriptionSchemaReady: Promise<void> | null = null;
 
@@ -56,13 +58,6 @@ function ensureSubscriptionPaymentSchema() {
     );
   `).then(() => undefined);
   return subscriptionSchemaReady;
-}
-
-function createSubscriptionOrderId(providerName: string, userId: string, plan: string, billingCycle: string) {
-  const prefix = providerName.toUpperCase();
-  const planCode = plan.replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase() || 'SUB';
-  const cycleCode = billingCycle.replace(/[^a-z0-9]/gi, '').slice(0, 1).toUpperCase() || 'M';
-  return `${prefix}-${planCode}${cycleCode}-${userId.slice(0, 8)}-${Date.now().toString(36)}`;
 }
 
 async function createTransaction(req: Parameters<Parameters<typeof router.post>[1]>[0], res: Parameters<Parameters<typeof router.post>[1]>[1], next: Parameters<Parameters<typeof router.post>[1]>[2]) {
@@ -102,7 +97,7 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
   try {
     const paymentConfig = requireOnlineSubscriptionPayment();
     const payload = subscriptionPaymentRequestSchema.parse(req.body);
-    const quote = buildSubscriptionQuoteOrThrow(payload);
+    const quote = await buildSubscriptionQuoteForUser(pool, req.authUser!.id, payload);
     const amount = quote.total;
     if (amount <= 0) throw new ApiError(400, 'Total pembayaran tidak valid.');
     const voucherCode = quote.voucher?.code ?? '';
@@ -110,25 +105,20 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
     if (activeProvider === 'disabled') throw new ApiError(503, 'PAYMENT_DISABLED');
     await ensureSubscriptionPaymentSchema();
 
-    const existingPending = await pool.query(
-      `
-        select id, provider, merchant_order_id, midtrans_order_id, redirect_url, payment_url, transaction_status, internal_status
-        from public.subscription_payment_sessions
-        where user_id = $1
-          and plan = $2
-          and billing_cycle = $3
-          and amount = $4
-          and coalesce(metadata->>'selectedPaymentMethod', '') = $5
-          and coalesce(metadata->>'voucherCode', '') = $6
-          and coalesce(internal_status, transaction_status) in ('pending', 'unknown')
-          and (expires_at is null or expires_at > now())
-        order by created_at desc
-        limit 1
-      `,
-      [req.authUser!.id, payload.plan, payload.billingCycle, amount, payload.paymentMethod, voucherCode],
-    );
-    const existing = existingPending.rows[0];
-    if (existing) {
+    const outcome = await runSubscriptionCheckout({
+      user: req.authUser!,
+      plan: payload.plan,
+      billingCycle: payload.billingCycle,
+      paymentMethod: payload.paymentMethod,
+      amount,
+      voucherCode,
+      quote,
+      providerName: activeProvider,
+      paymentConfig,
+    });
+
+    if (outcome.reused) {
+      const existing = outcome.row;
       res.status(200).json({
         success: true,
         data: {
@@ -142,48 +132,7 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
       return;
     }
 
-    const profile = await withTransaction(async (client) => {
-      const ensuredProfile = await ensureProfile(client, req.authUser!);
-      await syncProfileSubscriptionState(client, req.authUser!.id);
-      return ensuredProfile;
-    });
-    const storeResult = await pool.query(
-      `select id, store_name from public.stores where owner_id = $1 order by created_at asc limit 1`,
-      [req.authUser!.id],
-    );
-    const store = storeResult.rows[0];
-    const orderId = createSubscriptionOrderId(activeProvider, req.authUser!.id, payload.plan, payload.billingCycle);
-    const provider = createPaymentProvider(activeProvider);
-    const dueMinutes = env.MAYAR_PAYMENT_DUE_MINUTES;
-    const callbackUrl = getMayarWebhookUrl();
-    const payment = await provider.createPayment({
-      merchantOrderId: orderId,
-      amount,
-      productDetails: `Langganan ${quote.planName} (${payload.billingCycle})`,
-      customerName: (profile.display_name as string | null) ?? (profile.username as string | null) ?? 'KaffePOS User',
-      customerEmail: (profile.email as string | null) ?? req.authUser!.email ?? null,
-      paymentMethod: payload.paymentMethod,
-      returnUrl: env.MAYAR_REDIRECT_URL ?? `${env.WEB_BASE_URL}/settings?billing=success&provider=${activeProvider}`,
-      itemDetails: [{ name: `Langganan ${quote.planName}`, price: amount, quantity: 1 }],
-      metadata: { kind: 'subscription', plan: payload.plan, billingCycle: payload.billingCycle },
-    });
-    const sessionId = randomUUID();
-    const inserted = await pool.query(
-      `
-        insert into public.subscription_payment_sessions (
-          id, user_id, store_id, plan, billing_cycle, amount, currency_code,
-          midtrans_order_id, redirect_url, transaction_status, expires_at, metadata, updated_at,
-          provider, provider_reference, merchant_order_id, payment_url, va_number, qr_string,
-          payment_method, provider_status, internal_status
-        ) values (
-          $1, $2, $3, $4, $5, $6, 'IDR', $7, $8, 'pending', now() + ($9::int || ' minutes')::interval, $10::jsonb, now(),
-          $16, $11, $7, $8, $12, $13, $14, $15, 'pending'
-        )
-        returning id, provider, merchant_order_id, midtrans_order_id, payment_url, redirect_url, internal_status, transaction_status
-      `,
-      [sessionId, req.authUser!.id, store?.id ?? null, payload.plan, payload.billingCycle, amount, orderId, payment.paymentUrl, dueMinutes, JSON.stringify({ env: paymentConfig.environment, paymentMode: paymentConfig.mode, callbackUrl, selectedPaymentMethod: payload.paymentMethod, voucherCode, quote, storeName: store?.store_name ?? null, providerTransactionId: payment.providerTransactionId ?? null, providerRaw: payment.raw }), payment.providerReference, payment.vaNumber, payment.qrString, payment.paymentMethod, payment.providerStatus, activeProvider],
-    );
-    const row = inserted.rows[0];
+    const row = outcome.row;
     res.status(201).json({ success: true, data: { paymentId: row.id, provider: row.provider, merchantOrderId: row.merchant_order_id, paymentUrl: row.payment_url ?? row.redirect_url ?? null, status: row.internal_status ?? 'pending' } });
   } catch (error) {
     // 503, not 502: Cloudflare replaces 502/504 origin responses with its own HTML page, so the
@@ -197,8 +146,12 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
   }
 }
 
-router.post('/api/payment/create-transaction', requirePermission('can_use_pos'), paymentCreateRateLimiter, createTransaction);
-router.post('/api/payment/create', requirePermission('can_use_pos'), paymentCreateRateLimiter, createTransaction);
+// POS QRIS entry point. Off unless POS_QRIS_ENABLED=true; see lib/posQris.ts for what must be fixed
+// first (pos-qris-funds-single-platform-account, pos-qris-paid-but-not-recorded-on-stock,
+// pos-qris-ignores-modifiers, pos-payment-no-reconciliation). Webhooks and the status route below
+// stay open so orders created before the switch still settle.
+router.post('/api/payment/create-transaction', requirePermission('can_use_pos'), requirePosQrisEnabled, paymentCreateRateLimiter, createTransaction);
+router.post('/api/payment/create', requirePermission('can_use_pos'), requirePosQrisEnabled, paymentCreateRateLimiter, createTransaction);
 router.post('/api/payments/start', requirePermission('can_manage_billing'), paymentCreateRateLimiter, createGenericSubscriptionPayment);
 router.get('/api/payment/orders/:orderId', requirePermission('can_use_pos'), async (req, res, next) => {
   try {
@@ -262,7 +215,12 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
       throw new ApiError(400, 'Jumlah pembayaran tidak sesuai.');
     }
     const paidAt = checked.paidAt ?? new Date().toISOString();
-    await withTransaction(async (client) => {
+    let heldForReview = false;
+    const settle = () => withTransaction(async (client) => {
+      heldForReview = false;
+      // Lock order: per-user activation lock and the checkout chain's rows first, then this row
+      // (the webhook does the same), so two settlements of one chain queue instead of deadlocking.
+      await lockCheckoutChainForSettlement(client, { userId: session.user_id as string, sessionId: session.id });
       // Lock the session row so this manual check can't race the webhook path into
       // a double activation; re-read subscription_id under the lock.
       const lockedResult = await client.query(
@@ -290,6 +248,15 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
         [session.id, checked.providerReference, checked.paymentMethod, checked.rawStatus, checked.internalStatus, paidAt],
       );
       if (checked.internalStatus === 'paid' && !alreadyActivated) {
+        const duplicate = await holdDuplicateCheckoutPayment(client, {
+          userId: session.user_id as string,
+          sessionId: session.id,
+          paymentRef: checked.merchantOrderId ?? String(session.merchant_order_id ?? session.midtrans_order_id),
+        });
+        if (duplicate.held) {
+          heldForReview = true;
+          return;
+        }
         await activatePaidSubscription(client, {
           userId: session.user_id as string,
           plan: session.plan,
@@ -303,7 +270,22 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
         });
       }
     });
-    res.json({ paymentId: session.id, provider: checkProvider, status: checked.internalStatus, merchantOrderId: checked.merchantOrderId });
+    try {
+      await settle();
+    } catch (error) {
+      // A deadlock with a settlement that does not follow the lock order (Postgres aborts one side)
+      // is retried once: the retry sees what the other transaction committed.
+      if ((error as { code?: string }).code !== DEADLOCK_DETECTED) throw error;
+      log('warn', 'subscription_payment.check_deadlock_retry', { paymentId: session.id });
+      await settle();
+    }
+    res.json({
+      paymentId: session.id,
+      provider: checkProvider,
+      status: checked.internalStatus,
+      merchantOrderId: checked.merchantOrderId,
+      ...(heldForReview ? { manualReview: true } : {}),
+    });
   } catch (error) {
     next(error);
   }

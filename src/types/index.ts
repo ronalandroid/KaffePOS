@@ -158,6 +158,7 @@ export interface ShiftClosing {
 
 export interface Transaction {
   id: string; store_id: string; date: string;
+  order_number?: string|null;    // Nomor struk yang dibaca kasir, mis. ORDER #A001-K3QZ
   items: TransactionItem[]; subtotal: number;
   discount: number; discount_label?: string|null;
   tax: number; service_charge?: number; total: number; cogs?: number;

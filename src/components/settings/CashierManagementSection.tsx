@@ -120,7 +120,7 @@ export default function CashierManagementSection({ toast }: Props) {
           storeId: form.storeId,
           status: form.status,
         });
-        toast.showToast('Akun kasir berhasil dibuat.', 'success');
+        toast.showToast('Akun kasir dibuat. Kasir bisa langsung masuk dengan email dan password ini.', 'success');
       } else if (editingId) {
         await updateCashier(editingId, {
           displayName: form.displayName.trim(),

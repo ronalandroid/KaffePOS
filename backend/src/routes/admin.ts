@@ -27,6 +27,10 @@ const adminSubscriptionActionSchema = z.object({
   billingCycle: z.enum(['free', 'lifetime', 'monthly', 'quarterly', 'semiannual', 'yearly']),
   paymentAmount: z.number().nonnegative(),
   paymentNote: z.string().trim().optional().nullable(),
+  // A manual activation starts the chosen period from now, as it always did. Only when the admin
+  // explicitly asks to extend (the Perpanjang action) does it start from the current expiry of the
+  // same plan, so a correction never silently adds a period.
+  extendFromCurrentExpiry: z.boolean().optional().default(false),
 });
 
 router.get('/api/admin/subscriptions/overview', requireAdmin, async (_req, res, next) => {
@@ -80,6 +84,7 @@ router.post('/api/admin/subscriptions/activate', requireAdmin, async (req, res, 
         paymentMethod: payload.plan === 'secangkir' ? 'free' : 'manual_transfer',
         paymentNote: payload.paymentNote ?? null,
         paymentRef: payload.plan === 'secangkir' ? 'FREE-AUTO' : `MANUAL-${Date.now()}`,
+        extendSamePlan: payload.extendFromCurrentExpiry,
       });
     });
 

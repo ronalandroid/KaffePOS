@@ -89,7 +89,7 @@ describe('CashierManagementSection', () => {
         status: 'active',
       });
     });
-    expect(toast.showToast).toHaveBeenCalledWith('Akun kasir berhasil dibuat.', 'success');
+    expect(toast.showToast).toHaveBeenCalledWith('Akun kasir dibuat. Kasir bisa langsung masuk dengan email dan password ini.', 'success');
     expect(getCashiers).toHaveBeenCalledTimes(2);
   });
 

@@ -5,6 +5,7 @@
 // binding is always initialised before it is read.
 import { useStore } from './index';
 import {
+  ApiError,
   checkoutTransaction,
   createCashFlow,
   createCashRegister,
@@ -30,11 +31,18 @@ import {
 import {
   deriveConnectivityMode,
   getOfflineOutboxSummary,
+  isConflictError,
   OFFLINE_OUTBOX_EVENT,
+  parkOfflineOperation,
   processOfflineOutbox,
+  readOfflineOutbox,
+  removeOfflineOutboxItem,
+  type OfflineOperationType,
+  type OfflineOutboxItem,
 } from '@/lib/offlineQueue';
+import { assertDemoWriteAllowed, isDemoViewOnlyError } from '@/lib/demoAccount';
 import { getPendingWritesKey } from '@/utils/sessionIsolation';
-import { persistCache, saveChallengesToLS, saveKitchenToLS, saveSettingsToLS } from './cache';
+import { makeClientUuid, persistCache, saveChallengesToLS, saveKitchenToLS, saveSettingsToLS } from './cache';
 import { mergeKitchenOrder } from './merge';
 import { markInserted } from './dedupe';
 import type { KitchenOrder, KitchenOrderStatus, StoreSettings, Transaction } from '@/types';
@@ -43,6 +51,48 @@ import type { KitchenOrder, KitchenOrderStatus, StoreSettings, Transaction } fro
 interface PendingWrite { table: string; op: 'insert'|'update'|'delete'; data: Record<string, unknown>; id?: string }
 
 const activeFlushStores = new Set<string>();
+
+// Only failures that can succeed later belong in the offline queue: no connection
+// (status 0 or a non-ApiError), an expired session, rate limits and server errors.
+// Other 4xx answers (validation, permission, not found) will fail the same way on
+// every retry, so they must be shown to the user instead of queued.
+export function isRetryableSyncError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  const { status } = error;
+  return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
+}
+
+/**
+ * What to do with a queued write the server did not accept:
+ * - retry: no connection, expired session, rate limit or server error. Keep it queued.
+ * - attention: a refusal that can clear by itself (cashier inactive or not linked to an
+ *   outlet, CORS, not found yet). Keep it, show it in the sync center, retry next sync.
+ * - rejected: the data itself was refused (validation, duplicate, plan limit, demo).
+ *   Keep it in the sync center as "Perlu dicek" until the user retries or dismisses it.
+ * Nothing the user recorded is deleted without them seeing it first.
+ */
+export type SyncFailureKind = 'retry' | 'attention' | 'rejected';
+
+export function classifySyncFailure(error: unknown): SyncFailureKind {
+  if (isDemoViewOnlyError(error)) return 'rejected';
+  if (isRetryableSyncError(error)) return 'retry';
+  if (isConflictError(error)) return 'rejected';
+  return 'attention';
+}
+
+const STOCK_SETUP_TABLES = new Set(['inventory', 'inventory_unit_conversions']);
+const MISSING_STOCK_SETUP = /Bahan inventory tidak ditemukan|Konversi satuan/i;
+
+/**
+ * A sale refused because its ingredient or unit conversion is not on the server yet,
+ * while that item is still waiting in this device's queue: retry it on the next sync
+ * (marked failed, not "Perlu dicek"), since it succeeds once the item is sent.
+ */
+export function retryWhileStockSetupPending(error: unknown, queuedWrites: PendingWrite[]): unknown {
+  if (!(error instanceof ApiError) || error.status !== 400 || !MISSING_STOCK_SETUP.test(error.message)) return error;
+  const setupPending = queuedWrites.some((pw) => STOCK_SETUP_TABLES.has(pw.table) && pw.op !== 'delete');
+  return setupPending ? new Error(error.message) : error;
+}
 
 export function getPendingWrites(storeId: string | null): PendingWrite[] {
   if (!storeId) return [];
@@ -59,6 +109,33 @@ function savePendingWrites(storeId: string | null, writes: PendingWrite[]) {
     console.error('[KaffePOS] pending_writes.persist_failed', { storeId, count: writes.length, error: e });
   }
 }
+/**
+ * Three-way merge for a flush that saves its own result: `base` is what the flush owned
+ * when it last read or saved, `ours` is what it wants to keep of that, `current` is what is stored now.
+ * Writes added since `base` (an offline save during the flush) are kept, and writes
+ * removed since `base` (a create cancelled by its delete) stay removed.
+ */
+export function mergePendingWrites(base: PendingWrite[], ours: PendingWrite[], current: PendingWrite[]): PendingWrite[] {
+  const key = (pw: PendingWrite) => JSON.stringify(pw);
+  const baseLeft = new Map<string, number>();
+  for (const pw of base) baseLeft.set(key(pw), (baseLeft.get(key(pw)) ?? 0) + 1);
+  const added: PendingWrite[] = [];
+  for (const pw of current) {
+    const left = baseLeft.get(key(pw)) ?? 0;
+    if (left > 0) baseLeft.set(key(pw), left - 1);
+    else added.push(pw);
+  }
+  // Whatever of `base` is not in `current` any more was removed by someone else.
+  const removed = baseLeft;
+  const kept = ours.filter((pw) => {
+    const count = removed.get(key(pw)) ?? 0;
+    if (count === 0) return true;
+    removed.set(key(pw), count - 1);
+    return false;
+  });
+  return [...kept, ...added];
+}
+
 export function addPendingWrite(storeId: string | null, pw: PendingWrite) {
   const writes = getPendingWrites(storeId);
   writes.push(pw);
@@ -93,6 +170,95 @@ export async function updateSyncIndicators(storeId: string | null, options: { sy
   });
 }
 
+type OutboxHandlers = Partial<Record<OfflineOperationType, (item: OfflineOutboxItem) => Promise<void>>>;
+
+/**
+ * A demo session never reaches the server: each queued item fails with the view-only
+ * error, which parks it as "Perlu dicek" instead of retrying it on every sync.
+ */
+function refuseDemoWrites(handlers: OutboxHandlers): OutboxHandlers {
+  return Object.fromEntries(Object.entries(handlers).map(([operation, handler]) => [
+    operation,
+    async (item: OfflineOutboxItem) => {
+      assertDemoWriteAllowed();
+      await handler!(item);
+    },
+  ])) as OutboxHandlers;
+}
+
+function pendingWriteRowId(pw: PendingWrite): string | undefined {
+  if (pw.id) return pw.id;
+  const dataId = pw.data?.id;
+  return dataId === undefined || dataId === null ? undefined : String(dataId);
+}
+
+/**
+ * The row a replayed delete targets is not on the server. If its create or an update is
+ * still waiting on this device (queued, or parked in the sync center), sending it later
+ * would bring the deleted row back: cancel it with the delete, so create-then-delete
+ * offline ends with nothing.
+ */
+async function cancelWritesForDeletedRow(storeId: string, pw: PendingWrite) {
+  const rowId = pendingWriteRowId(pw);
+  if (!rowId) return;
+  const matches = (other: PendingWrite | undefined) => !!other
+    && other.table === pw.table
+    && other.op !== 'delete'
+    && pendingWriteRowId(other) === rowId;
+  const writes = getPendingWrites(storeId);
+  const kept = writes.filter((other) => !matches(other));
+  if (kept.length !== writes.length) savePendingWrites(storeId, kept);
+  for (const item of await readOfflineOutbox(storeId)) {
+    if (item.operation !== 'legacy.pending_write' || item.sync_status === 'resolved' || item.sync_status === 'synced') continue;
+    if (matches(item.payload as unknown as PendingWrite)) await removeOfflineOutboxItem(storeId, item.id);
+  }
+}
+
+/**
+ * Replays one queued write. A delete the server answers with 404 already reached the
+ * state the user asked for (someone removed the row first, or it was created offline and
+ * never sent), so it counts as done, and any create or update for that row still waiting
+ * on this device is cancelled with it. A 404 on a create or update is still shown in the
+ * sync center.
+ */
+export async function replayPendingWrite(pw: PendingWrite, storeId?: string | null) {
+  try {
+    await sendPendingWrite(pw);
+  } catch (error) {
+    if (pw.op === 'delete' && error instanceof ApiError && error.status === 404) {
+      if (storeId) await cancelWritesForDeletedRow(storeId, pw);
+      return;
+    }
+    throw error;
+  }
+}
+
+async function sendPendingWrite(pw: PendingWrite) {
+  if (pw.table === 'menu_items') {
+    if (pw.op === 'insert') await createMenuItem(pw.data);
+    if (pw.op === 'update' && pw.id) await updateMenuItem(pw.id, pw.data);
+    if (pw.op === 'delete' && pw.id) await removeMenuItem(pw.id);
+  } else if (pw.table === 'inventory') {
+    if (pw.op === 'insert') await createInventoryItem(pw.data);
+    if (pw.op === 'update' && pw.id) await updateInventoryItem(pw.id, pw.data);
+    if (pw.op === 'delete' && pw.id) await removeInventoryItem(pw.id);
+  } else if (pw.table === 'inventory_unit_conversions') {
+    if (pw.op === 'insert') await createStockUnitConversion(pw.data);
+    if (pw.op === 'update' && pw.id) await updateStockUnitConversion(pw.id, pw.data);
+    if (pw.op === 'delete' && pw.id) await deleteStockUnitConversion(pw.id);
+  } else if (pw.table === 'expenses') {
+    if (pw.op === 'insert') await createExpense(pw.data);
+    if (pw.op === 'delete' && pw.id) await removeExpense(pw.id);
+  } else if (pw.table === 'cash_flow') {
+    if (pw.op === 'insert') await createCashFlow(pw.data);
+  } else if (pw.table === 'cash_register') {
+    if (pw.op === 'insert') await createCashRegister(pw.data);
+    if (pw.op === 'update' && pw.id) await updateCashRegisterEntry(pw.id, pw.data);
+  } else if (pw.table === 'stores') {
+    if (pw.op === 'update' && pw.id) await updateStore(pw.id, pw.data);
+  }
+}
+
 export async function flushPending() {
   const storeId = useStore.getState().storeId;
   if (!storeId) return;
@@ -108,9 +274,76 @@ export async function flushPending() {
   useStore.setState({ syncing: true, syncStatus: 'syncing' });
   await updateSyncIndicators(storeId, { syncing: true });
 
-  await processOfflineOutbox(storeId, {
+  // Each save merges with what is stored now, so a write queued while this flush runs
+  // (e.g. opening cash after a dropped connection) is never overwritten.
+  let savedBase = writes;
+  const saveMerged = (ours: PendingWrite[]) => {
+    const merged = mergePendingWrites(savedBase, ours, getPendingWrites(storeId));
+    savePendingWrites(storeId, merged);
+    // Only what this flush owns is the base: writes added by others stay "added" next time.
+    savedBase = ours;
+    return merged;
+  };
+
+  const parked: string[] = [];
+  // Written to the outbox during this flush; the outbox pass below must not send them again.
+  const parkedIds = new Set<string>();
+  const replayLegacy = async (batch: PendingWrite[]) => {
+    const kept: PendingWrite[] = [];
+    for (const pw of batch) {
+      try {
+        assertDemoWriteAllowed();
+        await replayPendingWrite(pw, storeId);
+      } catch (e) {
+        // Log which offline write failed so a failing item leaves a diagnostic trail.
+        console.error('[KaffePOS] pending_write.flush_failed', { table: pw.table, op: pw.op, id: pw.id, error: e });
+        if (classifySyncFailure(e) === 'retry') {
+          kept.push(pw);
+          continue;
+        }
+        // The server refused it. Move it to the outbox, where it stays on the device and
+        // shows in the sync center (failed: retried next sync; "Perlu dicek": waits for the
+        // user), instead of deleting what the user recorded.
+        try {
+          const parkedItem = await parkOfflineOperation(storeId, {
+            operation: 'legacy.pending_write',
+            payload: pw as unknown as Record<string, unknown>,
+            idempotencyKey: `legacy:${pw.table}:${pw.op}:${pw.id ?? String(pw.data.id ?? '')}:${makeClientUuid()}`,
+          }, e);
+          if (parkedItem) parkedIds.add(parkedItem.id);
+          parked.push(e instanceof Error ? e.message : String(e));
+        } catch (parkError) {
+          console.error('[KaffePOS] pending_write.park_failed', { table: pw.table, op: pw.op, error: parkError });
+          kept.push(pw);
+        }
+      }
+    }
+    return kept;
+  };
+
+  // Creates and updates go before the outbox: an offline sale whose recipe uses an
+  // ingredient or unit conversion created offline is refused until that row exists on
+  // the server. Deletes go after it, so a sale made before an offline delete still finds
+  // its ingredient.
+  const remaining: PendingWrite[] = await replayLegacy(writes.filter((pw) => pw.op !== 'delete'));
+  saveMerged([...remaining, ...writes.filter((pw) => pw.op === 'delete')]);
+  const queuedSetup: PendingWrite[] = [
+    ...remaining,
+    ...(await readOfflineOutbox(storeId))
+      .filter((item) => item.operation === 'legacy.pending_write' && item.sync_status !== 'resolved' && item.sync_status !== 'synced')
+      .map((item) => item.payload as unknown as PendingWrite),
+  ];
+
+  await processOfflineOutbox(storeId, refuseDemoWrites({
     'transaction.create': async (item) => {
-      const data = await checkoutTransaction(item.payload);
+      // offline_replay tells the server the sale already happened on the device, so stock
+      // that ran out meanwhile is recorded as a shortfall instead of rejecting the sale.
+      let data: unknown;
+      try {
+        data = await checkoutTransaction({ ...item.payload, offline_replay: true });
+      } catch (error) {
+        throw retryWhileStockSetupPending(error, queuedSetup);
+      }
       const savedTx = data as Transaction;
       markInserted(savedTx.id);
       useStore.setState((state) => ({
@@ -187,47 +420,25 @@ export async function flushPending() {
       saveSettingsToLS(storeId, updated as StoreSettings);
       useStore.setState({ storeSettings: updated as StoreSettings });
     },
-  });
+    // A refused legacy write parked in the outbox; Ulangi in the sync center lands here.
+    'legacy.pending_write': async (item) => {
+      await replayPendingWrite(item.payload as unknown as PendingWrite, storeId);
+    },
+  }), { skipIds: parkedIds });
 
-  const remaining: PendingWrite[] = [];
-  for (const pw of writes) {
-    try {
-      if (pw.table === 'menu_items') {
-        if (pw.op === 'insert') await createMenuItem(pw.data);
-        if (pw.op === 'update' && pw.id) await updateMenuItem(pw.id, pw.data);
-        if (pw.op === 'delete' && pw.id) await removeMenuItem(pw.id);
-      } else if (pw.table === 'inventory') {
-        if (pw.op === 'insert') await createInventoryItem(pw.data);
-        if (pw.op === 'update' && pw.id) await updateInventoryItem(pw.id, pw.data);
-        if (pw.op === 'delete' && pw.id) await removeInventoryItem(pw.id);
-      } else if (pw.table === 'inventory_unit_conversions') {
-        if (pw.op === 'insert') await createStockUnitConversion(pw.data);
-        if (pw.op === 'update' && pw.id) await updateStockUnitConversion(pw.id, pw.data);
-        if (pw.op === 'delete' && pw.id) await deleteStockUnitConversion(pw.id);
-      } else if (pw.table === 'expenses') {
-        if (pw.op === 'insert') await createExpense(pw.data);
-        if (pw.op === 'delete' && pw.id) await removeExpense(pw.id);
-      } else if (pw.table === 'cash_flow') {
-        if (pw.op === 'insert') await createCashFlow(pw.data);
-      } else if (pw.table === 'cash_register') {
-        if (pw.op === 'insert') await createCashRegister(pw.data);
-        if (pw.op === 'update' && pw.id) await updateCashRegisterEntry(pw.id, pw.data);
-      } else if (pw.table === 'stores') {
-        if (pw.op === 'update' && pw.id) await updateStore(pw.id, pw.data);
-      }
-    } catch (e) {
-      // Log which offline write failed so a permanently-failing item isn't silently
-      // requeued forever with no diagnostic trail.
-      console.error('[KaffePOS] pending_write.flush_failed', { table: pw.table, op: pw.op, id: pw.id, error: e });
-      remaining.push(pw);
-    }
+  remaining.push(...await replayLegacy(writes.filter((pw) => pw.op === 'delete')));
+  const stillQueued = saveMerged(remaining);
+
+  if (parked.length > 0) {
+    const reason = parked[0].replace(/[.\s]+$/, '');
+    const message = `${parked.length} catatan offline belum diterima server: ${reason}. Datanya masih ada di perangkat, cek di Pusat Sinkronisasi.`;
+    import('@/utils/toast').then(m => m.showToast(message, 'error'));
   }
-  savePendingWrites(storeId, remaining);
   const finalOutbox = await getOfflineOutboxSummary(storeId);
-  const hasFailures = remaining.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
+  const hasFailures = stillQueued.length > 0 || parked.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
   useStore.setState({
     syncing: false,
-    pendingSyncCount: finalOutbox.total + remaining.length,
+    pendingSyncCount: finalOutbox.total + stillQueued.length,
     failedSyncCount: finalOutbox.failed + finalOutbox.conflicted,
     syncStatus: hasFailures ? 'sync_failed' : 'sync_success',
   });

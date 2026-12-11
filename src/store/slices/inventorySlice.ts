@@ -8,6 +8,7 @@ import {
   createStockUnitConversion,
   deleteStockUnitConversion,
   removeInventoryItem,
+  restockInventoryItem,
   updateInventoryItem,
   updateStockUnitConversion,
 } from '@/lib/backendApi';
@@ -15,14 +16,17 @@ import type { Expense, InventoryItem, StockUnitConversion } from '@/types';
 import type { AppSlice, InventorySlice } from '../types';
 import { makeClientId, persistCache } from '../cache';
 import { markInserted } from '../dedupe';
-import { addPendingWrite } from '../sync';
+import { addPendingWrite, isRetryableSyncError } from '../sync';
+import { clearRestockId, getPendingRestock } from '../pendingRestock';
 import { initialState } from '../defaults';
+import { assertDemoWriteAllowed, blockDemoWrite } from '@/lib/demoAccount';
 
 export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   inventory:       initialState.inventory,
   unitConversions: initialState.unitConversions,
 
   saveInventoryItem: async (item) => {
+    assertDemoWriteAllowed();
     const { storeId, inventory } = get();
     if (!storeId) throw new Error('Store belum dimuat');
 
@@ -96,24 +100,17 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
         set(s => ({ inventory: s.inventory.map(i => i.id === tempId ? data as InventoryItem : i) }));
         persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         if (totalCost > 0) {
-          const expId = makeClientId('exp');
+          // Built once, so the queued fallback replays the exact expense that was sent.
+          const expense = {
+            id: makeClientId('exp'),
+            store_id: storeId, date: new Date().toISOString(),
+            description: `Beli ${item.name}`, amount: totalCost, category: 'Bahan Baku', source: 'inventory' as const,
+          };
           let expData: Expense | null = null;
           try {
-            expData = await createExpense({
-              id: expId,
-              store_id: storeId, date: new Date().toISOString(),
-              description: `Beli ${item.name}`, amount: totalCost, category: 'Bahan Baku', source: 'inventory',
-            });
+            expData = await createExpense(expense);
           } catch {
-            addPendingWrite(storeId, {
-              table: 'expenses',
-              op: 'insert',
-              data: {
-                id: expId,
-                store_id: storeId, date: new Date().toISOString(),
-                description: `Beli ${item.name}`, amount: totalCost, category: 'Bahan Baku', source: 'inventory',
-              }
-            });
+            addPendingWrite(storeId, { table: 'expenses', op: 'insert', data: { ...expense } });
           }
           if (expData) {
             markInserted(expData.id);
@@ -142,10 +139,14 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
         : i
       )}));
       persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+      // Send stock only when the owner changed it, together with the value this device
+      // loaded. The server refuses the write if other devices sold from it meanwhile,
+      // instead of silently overwriting those sales.
+      const stockChanged = !existing || existing.stock !== qty;
       try {
         await updateInventoryItem(item.id!, {
           name: item.name,
-          stock: qty,
+          ...(stockChanged ? { stock: qty, ...(existing ? { expected_stock: existing.stock } : {}) } : {}),
           sku: item.sku,
           unit: item.unit,
           base_unit: item.unit,
@@ -174,44 +175,57 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
         ? { ...i, stock: newStock, cost_per_unit: newCost } : i
       )}));
       persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+      // Same item, qty and cost as a restock whose answer never arrived: send the same
+      // restock_id, so the server skips it if the first attempt was already applied.
+      const { restockId, createdAt } = getPendingRestock(storeId, item.id!, qty, totalCost);
       try {
-        await updateInventoryItem(item.id!, {
-          stock: newStock, cost_per_unit: newCost,
+        // The server adds qty to the stock it holds now, so sales made on other devices
+        // since this device loaded inventory are kept. Its row replaces the local guess.
+        const saved = await restockInventoryItem(item.id!, {
+          store_id: storeId,
+          qty,
+          total_cost: totalCost,
+          restock_id: restockId,
         });
+        clearRestockId(storeId, restockId);
+        if (saved) {
+          set(s => ({ inventory: s.inventory.map(i => i.id === item.id ? { ...i, ...saved } : i) }));
+          persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+        }
       } catch (error) {
+        // A refusal means the server did not apply it. Only an unanswered request keeps the
+        // id, because that one may have been applied.
+        if (!isRetryableSyncError(error)) clearRestockId(storeId, restockId);
         set(s => ({ inventory: s.inventory.map(i => i.id === item.id ? existing : i) }));
         persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         throw error;
       }
       if (totalCost > 0) {
-        const expId = makeClientId('exp');
+        // One restock, one expense: the id is the restock_id and the date is the first
+        // attempt, so a retried restock or a replayed fallback sends the same expense and
+        // the server answers with the stored row instead of a second expense or a 409.
+        const expense = {
+          id: restockId,
+          store_id: storeId, date: new Date(createdAt).toISOString(),
+          description: `Restock ${item.name}`, amount: totalCost, category: 'Bahan Baku', source: 'inventory' as const,
+        };
         let expData: Expense | null = null;
         try {
-          expData = await createExpense({
-            id: expId,
-            store_id: storeId, date: new Date().toISOString(),
-            description: `Restock ${item.name}`, amount: totalCost, category: 'Bahan Baku', source: 'inventory',
-          });
+          expData = await createExpense(expense);
         } catch {
-          addPendingWrite(storeId, {
-            table: 'expenses',
-            op: 'insert',
-            data: {
-              id: expId,
-              store_id: storeId, date: new Date().toISOString(),
-              description: `Restock ${item.name}`, amount: totalCost, category: 'Bahan Baku', source: 'inventory',
-            }
-          });
+          addPendingWrite(storeId, { table: 'expenses', op: 'insert', data: { ...expense } });
         }
         if (expData) {
-          markInserted(expData.id);
-          set(s => ({ expenses: [expData as Expense, ...s.expenses] }));
+          const saved = expData;
+          markInserted(saved.id);
+          set(s => ({ expenses: [saved, ...s.expenses.filter(e => e.id !== saved.id)] }));
         }
       }
     }
   },
 
   adjustInventoryStock: async ({ inventoryId, countedStock, reason, note }) => {
+    assertDemoWriteAllowed();
     const { storeId, inventory, isOnline } = get();
     if (!storeId) throw new Error('Store belum dimuat.');
     if (!isOnline) {
@@ -240,6 +254,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   deleteInventoryItem: async (id) => {
     const { storeId } = get();
     if (!storeId) return;
+    if (blockDemoWrite()) return;
     try {
       set(s => ({ inventory: s.inventory.filter(i => i.id !== id) }));
       persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
@@ -256,6 +271,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   },
 
   saveStockUnitConversion: async (conversion) => {
+    assertDemoWriteAllowed();
     const { storeId } = get();
     if (!storeId) throw new Error('Store belum dimuat.');
     if (conversion.ratio <= 0) throw new Error('Rasio konversi harus lebih dari 0.');
@@ -322,6 +338,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   deleteStockUnitConversion: async (id) => {
     const { storeId } = get();
     if (!storeId) return;
+    if (blockDemoWrite()) return;
     const existing = get().unitConversions.find((entry) => entry.id === id);
     set(s => ({ unitConversions: s.unitConversions.filter(entry => entry.id !== id) }));
     persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister, get().unitConversions);
@@ -337,6 +354,7 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
   },
 
   commitStockBulkImportRows: async (mode, rows) => {
+    assertDemoWriteAllowed();
     const { storeId, isOnline } = get();
     if (!storeId) throw new Error('Store belum dimuat.');
     if (!isOnline) {

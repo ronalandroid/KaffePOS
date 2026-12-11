@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { ApiError, log, serializeError, getSafeApiErrorMessage } from './errors';
 import { KitchenStatusError } from '../lib/kitchenStatus';
 import { redactUrlSecrets } from '../lib/redactUrl';
+import { UNIQUE_CONFLICT_MESSAGE, isUniqueViolation } from '../lib/idempotentInsert';
 import { captureBackendException } from './errorTracking';
 import {
   createErrorResponse,
@@ -28,6 +29,29 @@ export class ApiErrorWithCode extends ApiError {
     super(status, message);
     this.code = code ?? getErrorCodeFromStatus(status);
   }
+}
+
+/**
+ * body-parser (express.json / express.urlencoded) rejects malformed or oversized bodies with a
+ * plain Error carrying `type` and a 4xx `status`. These are client mistakes, not server faults.
+ */
+function getBodyParserError(error: unknown): { status: number; message: string } | null {
+  if (!error || typeof error !== 'object') return null;
+  const candidate = error as { type?: unknown; status?: unknown; statusCode?: unknown };
+  const status = Number(candidate.status ?? candidate.statusCode);
+  if (typeof candidate.type !== 'string' || !Number.isInteger(status) || status < 400 || status >= 500) {
+    return null;
+  }
+  if (candidate.type === 'entity.too.large') {
+    return {
+      status: 413,
+      message: 'Data yang kamu kirim terlalu besar. Kirim sebagian dulu, lalu coba lagi.',
+    };
+  }
+  if (candidate.type === 'entity.parse.failed') {
+    return { status: 400, message: 'Format data tidak terbaca. Muat ulang halaman, lalu coba lagi.' };
+  }
+  return { status, message: 'Permintaan tidak bisa diproses. Muat ulang halaman, lalu coba lagi.' };
 }
 
 /**
@@ -117,6 +141,35 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
 
     const response = createErrorResponse('FORBIDDEN', 'Origin tidak diizinkan.');
     res.status(403).json(response);
+    return;
+  }
+
+  const bodyParserError = getBodyParserError(error);
+  if (bodyParserError) {
+    log('warn', 'request.body_rejected', {
+      requestId: req.requestId ?? null,
+      method: req.method,
+      path: redactUrlSecrets(req.originalUrl),
+      status: bodyParserError.status,
+      type: (error as { type: string }).type,
+    });
+
+    res.status(bodyParserError.status).json(createErrorResponse('BAD_REQUEST', bodyParserError.message));
+    return;
+  }
+
+  // A unique constraint the route did not resolve itself (insert routes return an identical
+  // replay as success). The data clashes with a stored row; retrying will not change that,
+  // so answer 409 instead of a 500 that offline sync would retry forever.
+  if (isUniqueViolation(error)) {
+    log('warn', 'request.unique_violation', {
+      requestId: req.requestId ?? null,
+      method: req.method,
+      path: redactUrlSecrets(req.originalUrl),
+      constraint: (error as { constraint?: unknown }).constraint ?? null,
+    });
+
+    res.status(409).json(createErrorResponse('CONFLICT', UNIQUE_CONFLICT_MESSAGE));
     return;
   }
 

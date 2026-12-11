@@ -40,6 +40,8 @@ type VoucherRule = {
   percentOff?: number;
   maxDiscount?: number;
   plans?: SubscriptionPlanId[];
+  /** Only valid while the user has never paid for a subscription. */
+  firstPaidOnly?: boolean;
 };
 
 const PLAN_PRICES: Record<SubscriptionPlanId, Record<BillingCycle, number>> = {
@@ -101,6 +103,7 @@ const SUBSCRIPTION_VOUCHERS: VoucherRule[] = [
     code: 'NGOPIHEMAT',
     description: 'Potongan Rp10.000 untuk langganan berbayar pertama.',
     amountOff: 10000,
+    firstPaidOnly: true,
   },
   {
     code: 'SIGNATURE10',
@@ -113,6 +116,16 @@ const SUBSCRIPTION_VOUCHERS: VoucherRule[] = [
 
 function normalizeVoucherCode(code?: string | null) {
   return code?.trim().toUpperCase() || null;
+}
+
+export function normalizeSubscriptionVoucherCode(code?: string | null) {
+  return normalizeVoucherCode(code);
+}
+
+/** True for vouchers a user may redeem only once, on their first paid subscription (NGOPIHEMAT). */
+export function isOncePerUserVoucher(code?: string | null) {
+  const normalized = normalizeVoucherCode(code);
+  return Boolean(normalized && SUBSCRIPTION_VOUCHERS.find((item) => item.code === normalized)?.firstPaidOnly);
 }
 
 export function getSubscriptionPaymentMethod(methodId: SubscriptionPaymentMethodId) {
@@ -132,6 +145,8 @@ export function validateSubscriptionVoucher(input: {
   billingCycle: BillingCycle;
   subtotal: number;
   voucherCode?: string | null;
+  /** Whether the user already has a paid subscription; required for first-purchase vouchers. */
+  hasPaidBefore?: boolean;
 }) {
   const code = normalizeVoucherCode(input.voucherCode);
   if (!code) return null;
@@ -143,6 +158,11 @@ export function validateSubscriptionVoucher(input: {
 
   if (voucher.plans && !voucher.plans.includes(input.plan)) {
     throw new Error(`Voucher ${code} tidak berlaku untuk paket ini.`);
+  }
+
+  // Fail closed: a caller that did not look up the payment history cannot apply this voucher.
+  if (voucher.firstPaidOnly && input.hasPaidBefore !== false) {
+    throw new Error(`Voucher ${code} hanya berlaku untuk langganan berbayar pertama. Hapus kodenya untuk lanjut bayar.`);
   }
 
   const rawDiscount = voucher.amountOff
@@ -166,6 +186,7 @@ export function buildSubscriptionBillingQuote(input: {
   billingCycle: BillingCycle;
   paymentMethod: SubscriptionPaymentMethodId;
   voucherCode?: string | null;
+  hasPaidBefore?: boolean;
 }) {
   const selectedPaymentMethod = getSubscriptionPaymentMethod(input.paymentMethod);
   const subtotal = resolveSubscriptionPlanPrice(input.plan, input.billingCycle);
@@ -174,6 +195,7 @@ export function buildSubscriptionBillingQuote(input: {
     billingCycle: input.billingCycle,
     subtotal,
     voucherCode: input.voucherCode,
+    hasPaidBefore: input.hasPaidBefore,
   });
   const discount = voucher?.amount ?? 0;
   const adminFee = 0;

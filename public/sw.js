@@ -1,7 +1,11 @@
-const CACHE_VERSION = 'kaffepos-offline-shell-v1';
+// Bumped to v2 so activate deletes v1 caches, which could hold index.html stored under old
+// chunk URLs after a deploy.
+const CACHE_VERSION = 'kaffepos-offline-shell-v2';
 const APP_SHELL_CACHE = `${CACHE_VERSION}:shell`;
 const STATIC_CACHE = `${CACHE_VERSION}:static`;
 const OFFLINE_FALLBACK_URL = '/offline.html';
+// Hashed assets from older deploys pile up; keep only the most recent entries.
+const STATIC_CACHE_MAX_ENTRIES = 200;
 
 const APP_SHELL_URLS = [
   '/',
@@ -58,14 +62,35 @@ async function handleNavigationRequest(request) {
   }
 }
 
+// The static host answers unknown paths (for example a chunk removed by a newer deploy)
+// with index.html. That HTML must never be served or cached as a script or stylesheet.
+function isHtmlResponse(response) {
+  return (response.headers.get('content-type') || '').includes('text/html');
+}
+
+function missingAssetResponse() {
+  return new Response('', { status: 404, statusText: 'Not Found' });
+}
+
+async function trimStaticCache(cache) {
+  const keys = await cache.keys();
+  const excess = keys.length - STATIC_CACHE_MAX_ENTRIES;
+  for (let index = 0; index < excess; index += 1) {
+    await cache.delete(keys[index]);
+  }
+}
+
 async function handleStaticAssetRequest(request) {
   const cache = await caches.open(STATIC_CACHE);
   const cached = await cache.match(request);
-  if (cached) return cached;
+  if (cached && !isHtmlResponse(cached)) return cached;
+  if (cached) await cache.delete(request);
 
   const response = await fetch(request);
+  if (isHtmlResponse(response)) return missingAssetResponse();
   if (response.ok) {
-    cache.put(request, response.clone());
+    await cache.put(request, response.clone());
+    await trimStaticCache(cache);
   }
   return response;
 }

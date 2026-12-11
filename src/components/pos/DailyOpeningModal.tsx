@@ -12,13 +12,14 @@ import { Wallet, ChevronRight, Coffee, WifiOff } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import type { ToastType } from '@/types';
 import { useModalBehavior } from '@/hooks/useModalBehavior';
+import { blockDemoWrite } from '@/lib/demoAccount';
+import { enqueueOfflineOpeningCash } from '@/store/openingCashQueue';
 
 const fRp = (n: number) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(n || 0);
 
 // ── Util localStorage ─────────────────────────────────────────────
 const LS_KEY         = 'kpos_last_opening_date';
-const LS_OFFLINE_KEY = 'kpos_opening_offline_queue';
 
 function getTodayStr(): string {
   return new Date().toDateString(); // "Sat Mar 28 2026"
@@ -104,14 +105,16 @@ export function useNeedsOpeningCash(
 // ── Komponen Dialog ───────────────────────────────────────────────
 interface Props {
   cashierName: string;
+  /** Account that records the opening cash; an offline entry is sent only for it. */
+  userId?:     string | null;
   toast:       { showToast: (m: string, t?: ToastType) => void };
   onDone:      () => void;
 }
 
 const QUICK = [50_000, 100_000, 200_000, 300_000, 500_000, 1_000_000];
 
-export default function DailyOpeningModal({ cashierName, toast, onDone }: Props) {
-  const { saveCashRegister, isOnline } = useStore();
+export default function DailyOpeningModal({ cashierName, userId, toast, onDone }: Props) {
+  const { saveCashRegister, isOnline, storeId } = useStore();
   const [amount, setAmount] = useState('');
   const [note,   setNote]   = useState('');
   const [saving, setSaving] = useState(false);
@@ -125,20 +128,30 @@ export default function DailyOpeningModal({ cashierName, toast, onDone }: Props)
     saveInFlight.current = true;
     setSaving(true);
 
+    // Akun demo hanya untuk dilihat: jangan simpan ke antrean offline atau ke server.
+    if (blockDemoWrite()) {
+      setSaving(false);
+      saveInFlight.current = false;
+      return;
+    }
+
     if (!isOnline) {
-      // ── OFFLINE: simpan ke antrian localStorage ──────────────
-      try {
-        const queue = JSON.parse(localStorage.getItem(LS_OFFLINE_KEY) || '[]');
-        queue.push({
-          amount: numVal,
-          note: note.trim() || 'Saldo awal buka toko',
-          opened_by: cashierName,
-          date: new Date().toISOString(),
-        });
-        localStorage.setItem(LS_OFFLINE_KEY, JSON.stringify(queue));
-      } catch { /* ignore */ }
+      // ── OFFLINE: simpan di perangkat sampai server menerimanya ──────────────
+      // Disimpan bersama toko dan akunnya, supaya tidak terkirim ke toko lain.
+      if (!storeId || !userId) {
+        toast.showToast('Saldo awal belum bisa disimpan di perangkat. Coba lagi saat online.', 'warning');
+        setSaving(false);
+        saveInFlight.current = false;
+        return;
+      }
+      enqueueOfflineOpeningCash({
+        amount: numVal,
+        note: note.trim() || 'Saldo awal buka toko',
+        opened_by: cashierName,
+        date: new Date().toISOString(),
+      }, { storeId, userId });
       setLastOpeningDate();
-      toast.showToast(`Saldo ${fRp(numVal)} disimpan (offline, sync otomatis)`, 'success');
+      toast.showToast(`Saldo awal ${fRp(numVal)} tersimpan di perangkat. Terkirim otomatis saat online.`, 'success');
       setSaving(false);
       saveInFlight.current = false;
       onDone();
@@ -152,7 +165,7 @@ export default function DailyOpeningModal({ cashierName, toast, onDone }: Props)
         opened_by:  cashierName,
       });
       setLastOpeningDate();
-      toast.showToast(`Saldo awal ${fRp(numVal)} tercatat!`, 'success');
+      toast.showToast(`Saldo awal ${fRp(numVal)} tercatat.`, 'success');
       onDone();
     } catch (e:any) {
       // Rollback LS jika gagal

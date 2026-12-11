@@ -18,8 +18,12 @@ import {
   pickDefined,
   buildUpdateClause,
   storeColumns,
+  adminEmails,
 } from '../core';
 import { revokeUserSessions } from '../core/session';
+import { assertPlanFeature } from '../lib/planAccess';
+import { assertValidStoreLogoFields } from '../lib/storeLogo';
+import { demoStoreWriteGuard } from '../lib/demoReadOnly';
 import {
   cashierCreateInputSchema,
   cashierUpdateInputSchema,
@@ -28,6 +32,25 @@ import {
 
 const router = Router();
 const storeIdSchema = z.string().uuid();
+
+// This router is the first one mounted after `authenticate` in index.ts (under /api and
+// /api/v1), so this runs for every authenticated API request: writes by anyone assigned to the
+// shared demo store are refused here, not only writes by the two demo user ids.
+router.use(demoStoreWriteGuard);
+
+export const CASHIER_EMAIL_TAKEN_MESSAGE =
+  'Email ini sudah terdaftar di KaffePOS. Pakai email lain untuk akun kasir.';
+
+/** After the inbox owner took the email over (lib/ownerEmailClaim.ts) the cashier has no login. */
+export const CASHIER_LOGIN_MISSING_MESSAGE =
+  'Kasir ini belum punya login karena emailnya sudah dipakai pemiliknya. Isi email dan password baru, lalu simpan lagi.';
+
+/** Cashier logins are created without proof of email ownership, so never for an admin address. */
+export function assertCashierEmailAllowed(email: string) {
+  if (adminEmails.has(email.trim().toLowerCase())) {
+    throw new ApiError(409, CASHIER_EMAIL_TAKEN_MESSAGE);
+  }
+}
 
 router.get('/api/stores', async (req, res, next) => {
   try {
@@ -70,14 +93,27 @@ router.post('/api/stores', requirePermission('can_manage_settings'), async (req,
         ? payload.store_name.trim()
         : `Kedai ${req.authUser!.email?.split('@')[0] || 'Kopi'}`;
 
-    const result = await pool.query(
-      `
-        insert into public.stores (owner_id, store_name)
-        values ($1, $2)
-        returning ${storeColumns}
-      `,
-      [req.authUser!.id, storeName],
-    );
+    const result = await withTransaction(async (client) => {
+      // The first outlet is part of every plan; more outlets need multi_outlet (Signature),
+      // the same rule the app uses. Lock the owner's profile so parallel requests count right.
+      await client.query('select id from public.profiles where id = $1 for update', [req.authUser!.id]);
+      const existingStores = await client.query(
+        'select count(*)::int as total from public.stores where owner_id = $1',
+        [req.authUser!.id],
+      );
+      if (Number(existingStores.rows[0]?.total ?? 0) > 0) {
+        await assertPlanFeature(client, req.authUser!.id, 'multi_outlet');
+      }
+
+      return client.query(
+        `
+          insert into public.stores (owner_id, store_name)
+          values ($1, $2)
+          returning ${storeColumns}
+        `,
+        [req.authUser!.id, storeName],
+      );
+    });
 
     res.status(201).json(normalizeStore(result.rows[0]));
   } catch (error) {
@@ -116,6 +152,7 @@ router.patch('/api/stores/:storeId', requirePermission('can_manage_settings'), a
       'receipt_custom_line2',
       'timezone',
     ]);
+    assertValidStoreLogoFields(payload);
     const { clause, values } = buildUpdateClause(payload);
 
     const result = await withTransaction(async (client) => {
@@ -173,13 +210,16 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
     const payload = cashierCreateInputSchema.parse(req.body);
     const result = await withTransaction(async (client) => {
       await assertStoreOwned(client, payload.storeId, req.authUser!.id);
+      // Cashier accounts are the multi_cashier feature (Signature), as gated in the app.
+      await assertPlanFeature(client, req.authUser!.id, 'multi_cashier');
 
+      assertCashierEmailAllowed(payload.email);
       const existingEmail = await client.query(
         `select user_id from public.app_auth_credentials where email = $1 limit 1`,
         [payload.email],
       );
       if (existingEmail.rows[0]) {
-        throw new ApiError(409, 'Email kasir sudah digunakan.');
+        throw new ApiError(409, CASHIER_EMAIL_TAKEN_MESSAGE);
       }
 
       const userId = randomUUID();
@@ -195,6 +235,9 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
         [userId, username, payload.displayName, payload.email, status],
       );
 
+      // The owner typed this email, which proves nothing about who owns the inbox. The cashier
+      // can log in and work right away, but the login stays unverified, so the real inbox owner
+      // can still sign up and take the email over by code (see lib/ownerEmailClaim.ts).
       await client.query(
         `
           insert into public.app_auth_credentials (
@@ -203,7 +246,7 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
             password_hash,
             email_verified_at,
             updated_at
-          ) values ($1, $2, $3, now(), now())
+          ) values ($1, $2, $3, null, now())
         `,
         [userId, payload.email, passwordHash],
       );
@@ -278,12 +321,13 @@ router.patch('/api/cashiers/:cashierId', requirePermission('can_manage_users'), 
       }
 
       if (payload.email && payload.email !== existing.rows[0].email) {
+        assertCashierEmailAllowed(payload.email);
         const conflict = await client.query(
           `select user_id from public.app_auth_credentials where email = $1 and user_id <> $2 limit 1`,
           [payload.email, cashierId],
         );
         if (conflict.rows[0]) {
-          throw new ApiError(409, 'Email kasir sudah digunakan.');
+          throw new ApiError(409, CASHIER_EMAIL_TAKEN_MESSAGE);
         }
       }
 
@@ -304,10 +348,37 @@ router.patch('/api/cashiers/:cashierId', requirePermission('can_manage_users'), 
         );
       }
 
+      const credentialRow = await client.query(
+        `select user_id from public.app_auth_credentials where user_id = $1 limit 1`,
+        [cashierId],
+      );
+      const hasCredential = Boolean(credentialRow.rows[0]);
+
       const credentialUpdates: Record<string, unknown> = {};
-      if (payload.email) credentialUpdates.email = payload.email;
+      if (payload.email && payload.email !== existing.rows[0].email) {
+        // A new address is unverified again, like a new cashier login: the cashier keeps
+        // working, and the real inbox owner can still take the email over.
+        credentialUpdates.email = payload.email;
+        credentialUpdates.email_verified_at = null;
+      }
       if (payload.password) credentialUpdates.password_hash = await bcrypt.hash(payload.password, 12);
-      if (Object.keys(credentialUpdates).length > 0) {
+      if (!hasCredential) {
+        // The login was removed when the inbox owner took the email over. It comes back only
+        // with a new email and password; an active cashier without a login is refused.
+        const needsLogin = Object.keys(credentialUpdates).length > 0 || payload.status === 'active';
+        if (needsLogin && !(credentialUpdates.email && credentialUpdates.password_hash)) {
+          throw new ApiError(400, CASHIER_LOGIN_MISSING_MESSAGE);
+        }
+        if (needsLogin) {
+          await client.query(
+            `
+              insert into public.app_auth_credentials (user_id, email, password_hash, email_verified_at, updated_at)
+              values ($1, $2, $3, null, now())
+            `,
+            [cashierId, credentialUpdates.email, credentialUpdates.password_hash],
+          );
+        }
+      } else if (Object.keys(credentialUpdates).length > 0) {
         credentialUpdates.updated_at = new Date().toISOString();
         const { clause, values } = buildUpdateClause(credentialUpdates);
         await client.query(

@@ -35,4 +35,26 @@ describe('backend subscription billing helpers', () => {
       }),
     ).toThrow('Kode voucher tidak ditemukan');
   });
+
+  it('applies the first-purchase voucher only when the user has never paid', () => {
+    const base = { plan: 'kopi_susu' as const, billingCycle: 'monthly' as const, subtotal: 49000, voucherCode: 'ngopihemat' };
+
+    expect(validateSubscriptionVoucher({ ...base, hasPaidBefore: false })?.amount).toBe(10000);
+    expect(() => validateSubscriptionVoucher({ ...base, hasPaidBefore: true })).toThrow(
+      'Voucher NGOPIHEMAT hanya berlaku untuk langganan berbayar pertama',
+    );
+    // Callers that did not check the payment history are refused, not trusted.
+    expect(() => validateSubscriptionVoucher(base)).toThrow('langganan berbayar pertama');
+  });
+
+  it('keeps plan vouchers usable on renewals', () => {
+    const quote = buildSubscriptionBillingQuote({
+      plan: 'signature',
+      billingCycle: 'monthly',
+      paymentMethod: 'qris',
+      voucherCode: 'SIGNATURE10',
+      hasPaidBefore: true,
+    });
+    expect(quote.discount).toBe(12900);
+  });
 });

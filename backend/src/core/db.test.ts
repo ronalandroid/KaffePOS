@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { buildDatabaseSslConfig } from './db';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildDatabaseSslConfig, pool, withTransaction } from './db';
 
 describe('database SSL config', () => {
   it('keeps SSL disabled unless DB_SSL is explicitly true', () => {
@@ -37,12 +37,39 @@ describe('database SSL config', () => {
     })).toMatchObject({ rejectUnauthorized: false });
   });
 
-  it('auto-enables verified TLS for InsForge PostgreSQL connection strings', () => {
+  it('auto-enables verified TLS when the connection string asks for sslmode=require', () => {
     expect(buildDatabaseSslConfig({
       DB_SSL: 'false',
       DB_SSL_REJECT_UNAUTHORIZED: 'true',
       DB_SSL_CA: undefined,
-      DATABASE_URL: 'postgresql://postgres:secret@849uckhn.ap-southeast.database.insforge.app:5432/insforge?sslmode=require',
+      DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/kaffepos?sslmode=require',
     })).toMatchObject({ rejectUnauthorized: true });
+  });
+});
+
+describe('withTransaction', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function mockConnection(commitCommand: string) {
+    const client = {
+      query: vi.fn(async (sql: string) => ({ command: sql === 'commit' ? commitCommand : sql.toUpperCase(), rows: [] })),
+      release: vi.fn(),
+    };
+    vi.spyOn(pool, 'connect').mockResolvedValue(client as never);
+    return client;
+  }
+
+  it('returns the runner result when COMMIT commits', async () => {
+    const client = mockConnection('COMMIT');
+    await expect(withTransaction(async () => 'saved')).resolves.toBe('saved');
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails instead of reporting success when Postgres turns COMMIT into ROLLBACK', async () => {
+    // Happens when a statement failed inside the transaction and its error was swallowed.
+    const client = mockConnection('ROLLBACK');
+    await expect(withTransaction(async () => 'saved')).rejects.toThrow(/rolled back at commit/);
+    expect(client.query).toHaveBeenLastCalledWith('rollback');
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
 });

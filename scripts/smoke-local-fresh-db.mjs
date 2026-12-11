@@ -109,7 +109,7 @@ try {
   check('register', reg.status === 200 || reg.status === 201, `status=${reg.status}`);
 
   const code = psql(`select code from public.email_verification_codes where email='${email}' order by created_at desc limit 1`);
-  const confirm = await api('/api/auth/verification/confirm', { method: 'POST', body: JSON.stringify({ email, code }) });
+  const confirm = await api('/api/auth/verification/confirm', { method: 'POST', body: JSON.stringify({ email, code, flowToken: reg.body?.verificationToken }) });
   check('email verification confirm', confirm.status === 200, `status=${confirm.status}`);
 
   const login = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });

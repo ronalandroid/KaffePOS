@@ -18,7 +18,7 @@ import miscRouter from './routes/misc';
 import importLocalStorageRouter from './routes/importLocalStorage';
 import webhooksRouter from './routes/webhooks';
 import metricsRouter from './routes/metrics';
-import stagingRouter from './routes/staging';
+import stagingRouter, { isStagingRepairEnabled } from './routes/staging';
 import { appVersionAuthenticatedRouter, appVersionPublicRouter } from './routes/appVersion';
 import referralsRouter from './routes/referrals';
 import affiliateRouter from './routes/affiliate';
@@ -62,6 +62,7 @@ import {
 } from './middleware/apm';
 import { microserviceGatewayMiddleware } from './architecture/serviceRegistry';
 import { errorHandler } from './core/errorHandler';
+import { assertDemoWriteAllowed } from './lib/demoReadOnly';
 
 type AuthenticatedUser = {
   id: string;
@@ -103,14 +104,6 @@ installDatabaseApm(pool);
 startApmMonitoring();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({
-  limit: '1mb',
-  // Preserve the raw payload for payment webhooks (kept for auditing/debugging).
-  verify: (req, _res, buf) => {
-    (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-  },
-}));
-app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 app.use(compression);
 app.use(requestContextMiddleware());
 app.use(microserviceGatewayMiddleware());
@@ -129,6 +122,18 @@ app.use(
     credentials: true,
   }),
 );
+
+// Body parsers run after cors() on purpose: a 400 (bad JSON) or 413 (body over 1mb) from the
+// parser must still carry Access-Control-Allow-Origin, otherwise the browser hides the real
+// status and the app only sees "Failed to fetch".
+app.use(express.json({
+  limit: '1mb',
+  // Preserve the raw payload for payment webhooks (kept for auditing/debugging).
+  verify: (req, _res, buf) => {
+    (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+  },
+}));
+app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
 type RateLimitEntry = {
   count: number;
@@ -218,6 +223,7 @@ async function authenticate(req: Request, _res: Response, next: NextFunction) {
       tokenHash,
       expiresAt: session.expires_at as string,
     };
+    assertDemoWriteAllowed(req);
 
     void pool.query(
       `
@@ -248,9 +254,9 @@ app.use(webhooksRouter);
 
 // Auth, profile → extracted to routes/auth.ts
 app.use(authRouter);
-// Defense-in-depth: the staging repair endpoints already gate on NODE_ENV at request
-// time, but never register the routes at all outside non-production environments.
-if (env.NODE_ENV !== 'production') {
+// The staging repair endpoint resets passwords. Register it only on a staging deployment that
+// explicitly sets STAGING_REPAIR_ENABLED=true (never in production); the handler checks again.
+if (isStagingRepairEnabled()) {
   app.use(stagingRouter);
 }
 
@@ -309,7 +315,7 @@ app.use(errorHandler);
 
 async function verifyDependenciesOnStartup() {
   const startedAt = Date.now();
-  await bootstrapAllSchemas();
+  const schemaBootstrap = await bootstrapAllSchemas();
   await pool.query('select 1');
   await withTransaction(async (client: PoolClient) => {
     await ensureDemoAccountsSeeded(client);
@@ -317,6 +323,7 @@ async function verifyDependenciesOnStartup() {
     log('warn', 'startup.demo_accounts_seed_skipped', { error: serializeError(err) });
   });
   log('info', 'startup.dependencies_ready', {
+    schemaBootstrap: schemaBootstrap.skipped ? 'skipped' : 'applied',
     database: {
       ok: true,
       latencyMs: Date.now() - startedAt,

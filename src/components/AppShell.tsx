@@ -12,6 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/hooks/useStore';
 import { createStore, getStores, getSubscriptionUsageLimits, type SubscriptionUsageLimits } from '@/lib/backendApi';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
+import { adoptOpeningCashEntry, flushOfflineOpeningCash, getOfflineOpeningCash, getOpeningCashNeedingReview, OPENING_CASH_QUEUE_EVENT } from '@/store/openingCashQueue';
 import { getStoreCacheKey } from '@/utils/sessionIsolation';
 import { ToastContainer, useToast } from './ui/Toast';
 import DailyOpeningModal, { useNeedsOpeningCash } from './pos/DailyOpeningModal';
@@ -163,19 +164,68 @@ export default function AppShell() {
   }, [needsOpening]);
 
   // ── Sync offline queue saat online kembali ───────────────────
+  // Saldo awal yang dicatat offline baru dihapus dari perangkat setelah server menerimanya.
+  // Yang ditolak server pindah ke Pusat Sinkronisasi, tidak hilang.
+  const openingFlushInFlight = useRef(false);
+  const openingFlushAgain = useRef(false);
+  // Hanya entri milik toko dan akun yang aktif yang dikirim.
+  const openingUserId = user?.id || profile?.id || null;
+  const flushOpeningCash = useCallback(() => {
+    if (!storeId || !openingUserId) return;
+    if (openingFlushInFlight.current) {
+      // Entri yang baru dipindah ke toko ini dikirim begitu pengiriman yang berjalan selesai.
+      openingFlushAgain.current = true;
+      return;
+    }
+    if (getOfflineOpeningCash({ storeId, userId: openingUserId }).length === 0) return;
+    openingFlushInFlight.current = true;
+    flushOfflineOpeningCash(storeId, openingUserId, (entry) => saveCashRegister(entry))
+      .then((refused) => {
+        if (refused.length === 0) return;
+        const reason = refused[0].replace(/[.\s]+$/, '');
+        showToast(`Saldo awal yang dicatat offline belum diterima server: ${reason}. Datanya masih ada di perangkat, cek di Pusat Sinkronisasi.`, 'error');
+      })
+      .catch((error: unknown) => {
+        console.error('[AppShell] opening_cash_flush_failed', error);
+      })
+      .finally(() => {
+        openingFlushInFlight.current = false;
+        if (openingFlushAgain.current) {
+          openingFlushAgain.current = false;
+          flushOpeningCash();
+        }
+      });
+  }, [storeId, openingUserId, saveCashRegister, showToast]);
   useEffect(() => {
     if (!isOnline) return;
-    const OFFLINE_KEY = 'kpos_opening_offline_queue';
-    try {
-      const queue = JSON.parse(localStorage.getItem(OFFLINE_KEY) || '[]');
-      if (queue.length === 0) return;
-      // Sync semua antrian di background
-      localStorage.removeItem(OFFLINE_KEY);
-      queue.forEach((entry:any) => {
-        saveCashRegister(entry as Partial<any>).catch(() => {});
-      });
-    } catch { /* ignore */ }
-  }, [isOnline, saveCashRegister]);
+    flushOpeningCash();
+  }, [isOnline, flushOpeningCash]);
+
+  // Saldo awal tanpa info toko (versi lama) atau milik toko lain: pengguna memilih
+  // mengirimnya ke toko yang aktif dari Pusat Sinkronisasi.
+  const sendOpeningCashToActiveStore = useCallback(async (entryId: string) => {
+    if (!storeId || !openingUserId) return;
+    if (!adoptOpeningCashEntry(entryId, { storeId, userId: openingUserId })) return;
+    if (!isOnline) {
+      showToast('Saldo awal dipindah ke toko ini dan dikirim saat koneksi kembali.', 'info');
+      return;
+    }
+    flushOpeningCash();
+  }, [storeId, openingUserId, isOnline, flushOpeningCash, showToast]);
+
+  // Saldo awal offline yang tidak bisa terkirim otomatis harus tetap terlihat, juga saat tidak
+  // ada sinkronisasi yang berjalan; tanpa banner ini Pusat Sinkronisasi tidak bisa dibuka.
+  const [openingReviewCount, setOpeningReviewCount] = useState(0);
+  useEffect(() => {
+    const refresh = () => {
+      setOpeningReviewCount(storeId && openingUserId
+        ? getOpeningCashNeedingReview({ storeId, userId: openingUserId }).length
+        : 0);
+    };
+    refresh();
+    window.addEventListener(OPENING_CASH_QUEUE_EVENT, refresh);
+    return () => window.removeEventListener(OPENING_CASH_QUEUE_EVENT, refresh);
+  }, [storeId, openingUserId]);
 
   const initDone    = useRef(false);
   const isMounted   = useRef(true);
@@ -711,6 +761,21 @@ export default function AppShell() {
           </div>
         )}
 
+        {openingReviewCount > 0 && (
+          <div className="kaffe-status-banner px-3 sm:px-4 py-1.5 flex items-center justify-center gap-2 sm:gap-3 flex-shrink-0 z-50 bg-amber-500">
+            <p className="min-w-0 break-words text-white text-[12px] font-bold leading-tight">
+              {openingReviewCount} saldo awal offline perlu dicek
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowSyncCenter(true)}
+              className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30 transition-colors"
+            >
+              Lihat
+            </button>
+          </div>
+        )}
+
         <main className="kaffe-responsive-surface flex-1 min-h-0 min-w-0 overflow-hidden flex flex-col"
           style={{ paddingBottom: 'calc(env(safe-area-inset-bottom,0px))' }}>
           <Suspense fallback={<TabSpinner />}>
@@ -738,8 +803,10 @@ export default function AppShell() {
         open={showSyncCenter}
         onClose={() => setShowSyncCenter(false)}
         storeId={storeId}
+        userId={openingUserId}
         role={role}
         onRetryAll={flushPending}
+        onSendOpeningCash={sendOpeningCashToActiveStore}
       />
       <UpgradeModal
         open={Boolean(upgradePrompt)}
@@ -767,6 +834,7 @@ export default function AppShell() {
       {showOpening && (
         <DailyOpeningModal
           cashierName={profile?.display_name || profile?.username || 'Kasir'}
+          userId={openingUserId}
           toast={{ showToast }}
           onDone={() => setShowOpening(false)}
         />

@@ -1,4 +1,5 @@
 import { normalizeUserRole, type UserRole } from '@/lib/accessControl';
+import type { OpeningCashReviewEntry } from '@/store/openingCashQueue';
 import type { OfflineOperationType, OfflineOutboxItem, OfflineOutboxSummary, OfflineSyncStatus } from '@/lib/offlineQueue';
 
 export type SyncAttentionState = 'idle' | 'pending' | 'failed' | 'conflicted';
@@ -35,7 +36,26 @@ const STATUS_LABELS: Record<OfflineSyncStatus, string> = {
   resolved: 'Sudah ditandai beres',
 };
 
-export function getOperationLabel(operation: OfflineOperationType) {
+const LEGACY_TABLE_LABELS: Record<string, string> = {
+  menu_items: 'Menu',
+  inventory: 'Bahan baku',
+  inventory_unit_conversions: 'Konversi satuan',
+  expenses: 'Pengeluaran',
+  cash_flow: 'Kas masuk atau keluar',
+  cash_register: 'Modal kas',
+  stores: 'Profil toko',
+};
+
+const LEGACY_OP_SUFFIX: Record<string, string> = {
+  update: ' (perubahan)',
+  delete: ' (hapus)',
+};
+
+export function getOperationLabel(operation: OfflineOperationType, payload?: Record<string, unknown>) {
+  if (operation === 'legacy.pending_write' && payload) {
+    const table = LEGACY_TABLE_LABELS[String(payload.table)];
+    if (table) return `${table}${LEGACY_OP_SUFFIX[String(payload.op)] ?? ''}`;
+  }
   return OPERATION_LABELS[operation] ?? 'Data operasional';
 }
 
@@ -78,7 +98,7 @@ export function buildSyncCenterItems(items: OfflineOutboxItem[], roleInput: unkn
     })
     .map((item) => ({
       id: item.id,
-      operationLabel: getOperationLabel(item.operation),
+      operationLabel: getOperationLabel(item.operation, item.payload),
       statusLabel: STATUS_LABELS[item.sync_status],
       tone: getTone(item.sync_status),
       detail: buildHumanDetail(item, role),
@@ -89,3 +109,9 @@ export function buildSyncCenterItems(items: OfflineOutboxItem[], roleInput: unkn
       updatedAt: item.updated_at,
     }));
 }
+
+/** Why an offline opening cash entry was not sent, and what the user can do with it. */
+export const OPENING_CASH_REVIEW_DETAIL: Record<OpeningCashReviewEntry['reason'], string> = {
+  no_scope: 'Dicatat oleh versi aplikasi lama tanpa info toko, jadi belum dikirim. Kirim ke toko ini kalau saldo ini memang milik toko ini, atau hapus kalau bukan.',
+  other_scope: 'Dicatat untuk toko atau akun lain yang tidak aktif di perangkat ini, jadi belum dikirim. Kirim ke toko ini kalau saldo ini memang milik toko ini, atau hapus kalau bukan.',
+};

@@ -15,7 +15,7 @@ import { LOGO_ICON } from './content';
 
 /**
  * Interactive device showcase (Dashboard + Mobile POS Checkout) for KaffePOS v2.
- * Synchronized with InsForge Cloud PostgreSQL telemetry and Mayar API v2 QRIS flow.
+ * Mock data only: it mirrors the dashboard and the Mayar QRIS checkout, not live telemetry.
  */
 
 const DASHBOARD_PREVIEW_CHART_BARS = [
@@ -80,7 +80,7 @@ export function DashboardPreview() {
           <div className="flex items-center gap-2">
             <div className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/90 px-2.5 py-1 text-[10px] font-bold text-emerald-800 sm:inline-flex">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse-soft" />
-              <span className="font-mono tabular-nums">InsForge Sync • 14ms</span>
+              <span>Tersinkron</span>
             </div>
             <div className="flex items-center gap-2 rounded-full border border-slate-200/80 bg-white px-2.5 py-1">
               <div className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 font-mono text-[10px] font-bold text-white">

@@ -218,7 +218,7 @@ export const FEATURES: MarketingFeature[] = [
     metricLabel: 'Format Kertas Struk',
     metricValue: '58mm & 80mm',
     bentoSpan: 'lg:col-span-12',
-    bullets: ['Auto-reconnect Bluetooth di APK Android', 'Kustomisasi header, logo & footer struk', 'Bagikan struk digital ke WhatsApp pelanggan'],
+    bullets: ['Pratinjau struk di layar sebelum dibagikan', 'Kustomisasi header, logo & footer struk', 'Bagikan struk digital ke WhatsApp pelanggan'],
   },
 ];
 
@@ -284,7 +284,7 @@ export const SAFE_CONTENT: Record<SafeContentKey, SafeContentItem> = {
     icon: FileText,
     description: 'Ketentuan penggunaan platform KaffePOS yang mengatur hak kepemilikan data outlet, lisensi perangkat, serta layanan berlangganan.',
     points: [
-      { title: 'Lisensi Penggunaan Outlet', detail: 'Setiap akun outlet berhak mengakses aplikasi kasir Web PWA dan Android APK sesuai kuota paket aktif.' },
+      { title: 'Lisensi Penggunaan Outlet', detail: 'Setiap akun outlet bisa memakai aplikasi kasir lewat browser sesuai kuota paket aktif. Aplikasi Android belum tersedia.' },
       { title: 'Siklus Tagihan & Pembayaran Mayar', detail: 'Tagihan diproses secara transparan melalui gerbang pembayaran resmi Mayar (QRIS, Virtual Account, E-Wallet) dengan aktivasi otomatis.' },
       { title: 'Kepemilikan Data Penuh', detail: 'Seluruh data katalog menu, riwayat transaksi, dan kontak pelanggan sepenuhnya menjadi milik pemilik outlet.' },
     ],
@@ -293,7 +293,7 @@ export const SAFE_CONTENT: Record<SafeContentKey, SafeContentItem> = {
     icon: Shield,
     description: 'Komitmen KaffePOS dalam melindungi privasi data pelanggan dan kerahasiaan finansial outlet menggunakan standar enkripsi modern.',
     points: [
-      { title: 'Isolasi Data Multi-Tenant (RLS)', detail: 'Setiap baris data di InsForge Cloud PostgreSQL dikunci dengan kebijakan Row-Level Security sehingga hanya dapat diakses oleh outlet pemiliknya.' },
+      { title: 'Data tiap outlet terpisah', detail: 'Server KaffePOS memeriksa setiap permintaan data. Menu, transaksi, dan stok sebuah outlet hanya bisa dibuka oleh pemilik outlet itu dan kasir yang ditugaskan di sana.' },
       { title: 'Enkripsi Data Sensitif (AES-GCM)', detail: 'Informasi kontak pelanggan dan kredensial sensitif dilindungi menggunakan enkripsi tingkat server.' },
       { title: 'Kebijakan Tanpa Jual-Beli Data', detail: 'Kami tidak pernah menjual atau membagikan data omzet maupun daftar pelanggan kedai Anda kepada pihak ketiga.' },
     ],
@@ -328,6 +328,6 @@ export const FAQS = [
   },
   {
     q: 'Perangkat dan printer thermal apa saja yang didukung?',
-    a: 'KaffePOS dapat dijalankan di tablet Android (via APK native maupun browser), smartphone, iPad, dan laptop/PC. Mendukung penuh printer thermal Bluetooth dan USB ukuran kertas 58mm maupun 80mm.',
+    a: 'KaffePOS dapat dijalankan lewat browser di tablet Android, smartphone, iPad, dan laptop/PC. Aplikasi Android belum tersedia. Mendukung penuh printer thermal Bluetooth dan USB ukuran kertas 58mm maupun 80mm.',
   },
 ];

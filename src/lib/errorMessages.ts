@@ -31,6 +31,7 @@ const DATABASE_ERROR_MESSAGE = 'Server sedang mengalami gangguan. Tim kami sedan
 const CONNECTION_ERROR_MESSAGE = 'Tidak bisa terhubung ke server. Pastikan internet aktif atau coba lagi beberapa saat.';
 const OFFLINE_ERROR_MESSAGE = 'Perangkat sedang offline. Sambungkan internet lalu coba lagi.';
 const TIMEOUT_ERROR_MESSAGE = 'Koneksi ke server terlalu lama. Coba lagi beberapa saat.';
+export const PAYLOAD_TOO_LARGE_MESSAGE = 'Data yang kamu kirim terlalu besar. Kirim sebagian dulu, lalu coba lagi.';
 
 function readErrorLike(error: unknown): ErrorLike {
   if (!error) return {};
@@ -117,7 +118,20 @@ export function normalizeUserFacingError(
       ? trimmed
       : 'Sesi login berakhir. Silakan masuk ulang.';
   }
-  if (status === 403) return 'Akses akun ini tidak diizinkan untuk tindakan tersebut.';
+  if (status === 403) {
+    // Backend 403s that tell the user what to do next (admin MFA code, view-only demo, plan limit).
+    const looksLikeActionable403 = [
+      'kode mfa admin',
+      'admin mfa wajib diaktifkan',
+      'akun demo hanya untuk dilihat',
+      'upgrade paket',
+    ].some((pattern) => lower.includes(pattern));
+    return trimmed && looksLikeActionable403 && !isUnsafeMessage(trimmed)
+      ? trimmed
+      : 'Akses akun ini tidak diizinkan untuk tindakan tersebut.';
+  }
+  // A proxy in front of the API can answer 413 with an HTML page, so do not rely on the body.
+  if (status === 413) return PAYLOAD_TOO_LARGE_MESSAGE;
   if (status === 404) return 'Data tidak ditemukan. Coba muat ulang halaman.';
   if (status === 409 && !isUnsafeMessage(trimmed)) return trimmed || 'Data sudah berubah. Muat ulang lalu coba lagi.';
   if ((status === 400 || status === 422) && !isUnsafeMessage(trimmed)) {

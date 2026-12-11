@@ -95,20 +95,31 @@ export const loginRequest = (payload: { email: string; password: string }) =>
   });
 
 export const registerRequest = (payload: { email: string; password: string; username: string }) =>
-  apiFetch<{ success: boolean; needsVerification: boolean; message: string }>('/api/auth/register', {
+  apiFetch<{ success: boolean; needsVerification: boolean; verificationToken?: string; verificationExpiresAt?: string; message: string }>('/api/auth/register', {
     method: 'POST',
     auth: false,
     json: payload,
   });
 
-export const resendVerificationRequest = (payload: { email: string }) =>
-  apiFetch<{ success: boolean; message: string }>('/api/auth/verification/resend', {
+export const resendVerificationRequest = (payload: {
+  email: string;
+  intent?: 'register' | 'login';
+  /** The token of the flow to send a new code for; a sign-up code is only resent with it. */
+  flowToken?: string;
+}) =>
+  apiFetch<{ success: boolean; verificationToken?: string; verificationExpiresAt?: string; message: string }>('/api/auth/verification/resend', {
     method: 'POST',
     auth: false,
     json: payload,
   });
 
-export const verifyEmailCodeRequest = (payload: { email: string; code: string }) =>
+export const verifyEmailCodeRequest = (payload: {
+  email: string;
+  code: string;
+  /** Returned by register or resend; the code is only accepted together with it. */
+  flowToken: string;
+  intent?: 'register' | 'login';
+}) =>
   apiFetch<{ success: boolean; message: string }>('/api/auth/verification/confirm', {
     method: 'POST',
     auth: false,
@@ -458,6 +469,12 @@ export const createInventoryItem = (payload: Record<string, unknown>) =>
   apiFetch<InventoryItem>('/api/inventory', { method: 'POST', json: payload });
 export const updateInventoryItem = (id: string, payload: Record<string, unknown>) =>
   apiFetch<InventoryItem>(`/api/inventory/${id}`, { method: 'PATCH', json: payload });
+export const restockInventoryItem = (id: string, payload: {
+  store_id: string;
+  qty: number;
+  total_cost: number;
+  restock_id: string;
+}) => apiFetch<InventoryItem>(`/api/inventory/${id}/restock`, { method: 'POST', json: payload });
 export const removeInventoryItem = (id: string) =>
   apiFetch<{ success: boolean }>(`/api/inventory/${id}`, { method: 'DELETE' });
 export const createInventoryAdjustment = (payload: {
@@ -630,6 +647,12 @@ export const getEnhancedAiInsights = (storeId: string, options?: { refresh?: boo
     `/api/ai-insights?storeId=${encodeURIComponent(storeId)}${options?.refresh ? '&refresh=1' : ''}`,
   );
 
+export const ADMIN_MFA_SESSION_REQUIRED_MESSAGE = 'Masukkan kode MFA admin untuk sesi ini.';
+export const verifyAdminMfa = (token: string) =>
+  apiFetch<{ verified: boolean; usedBackupCode: boolean; backupCodesRemaining?: number }>('/api/admin/mfa/verify', {
+    method: 'POST',
+    json: { token },
+  });
 export const getAdminSubscriptionOverview = () =>
   apiFetch<{ profiles: AdminProfileResponse[]; subscriptions: AdminSubscriptionRecord[]; paymentHistory: AdminPaymentHistoryRecord[] }>('/api/admin/subscriptions/overview');
 export const activateAdminSubscription = (payload: {
@@ -638,6 +661,8 @@ export const activateAdminSubscription = (payload: {
   billingCycle: string;
   paymentAmount: number;
   paymentNote?: string;
+  /** Start from the current expiry of the same plan instead of now. Only the Perpanjang action sets it. */
+  extendFromCurrentExpiry?: boolean;
 }) => apiFetch<{ success: boolean; subscription: SubscriptionRecord; message: string }>('/api/admin/subscriptions/activate', {
   method: 'POST',
   json: payload,
@@ -676,6 +701,35 @@ export const submitBetaFeedback = (payload: {
 
 export const getTransactions = (storeId: string) =>
   apiFetch<ApiListResponse<Transaction>>(`/api/transactions?storeId=${encodeURIComponent(storeId)}`);
+
+const REPORT_PAGE_SIZE = 1000;
+const REPORT_MAX_PAGES = 50;
+
+/**
+ * Every transaction of a store in a date range, fetched page by page. The plain
+ * getTransactions() returns only the newest 500, which is too few for monthly or custom
+ * reports. `truncated` is true when the page cap stopped the walk early.
+ */
+export async function getAllTransactionsInRange(
+  storeId: string,
+  range: { from?: string | null; to?: string | null } = {},
+): Promise<{ items: Transaction[]; truncated: boolean }> {
+  const items: Transaction[] = [];
+  for (let page = 0; page < REPORT_MAX_PAGES; page += 1) {
+    const params = new URLSearchParams({
+      storeId,
+      limit: String(REPORT_PAGE_SIZE),
+      offset: String(page * REPORT_PAGE_SIZE),
+    });
+    if (range.from) params.set('from', range.from);
+    if (range.to) params.set('to', range.to);
+    const response = await apiFetch<ApiListResponse<Transaction>>(`/api/transactions?${params.toString()}`);
+    const pageItems = response.items || [];
+    items.push(...pageItems);
+    if (pageItems.length < REPORT_PAGE_SIZE) return { items, truncated: false };
+  }
+  return { items, truncated: true };
+}
 export const checkoutTransaction = (payload: Record<string, unknown>) =>
   apiFetch<Transaction>('/api/transactions/checkout', { method: 'POST', json: payload });
 export const voidTransactionRequest = (

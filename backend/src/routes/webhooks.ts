@@ -18,10 +18,13 @@ import {
   withTransaction,
   ApiError,
   activatePaidSubscription,
+  holdDuplicateCheckoutPayment,
+  lockCheckoutChainForSettlement,
   sendPaymentSuccessEmail,
   log,
   serializeError,
   insertNotification,
+  isSupersededCheckoutSession,
   pool,
   isMayarWebhookTokenConfigured,
 } from '../core';
@@ -41,6 +44,25 @@ async function applySubscriptionPaymentResult(result: PaymentStatusResult, event
   const lookupOrderId = result.merchantOrderId ?? result.providerReference!;
   const lookupProviderRef = result.providerReference ?? result.merchantOrderId!;
   const paidEmail = await withTransaction(async (client) => {
+    // Lock order: per-user activation lock and the checkout chain's rows first, then this row.
+    // Settling two sessions of one chain at the same time then queues instead of deadlocking.
+    const target = await client.query(
+      `
+        select id, user_id
+        from public.subscription_payment_sessions
+        where merchant_order_id = $1
+           or midtrans_order_id = $1
+           or (provider_reference is not null and provider_reference = $2)
+        limit 1
+      `,
+      [lookupOrderId, lookupProviderRef],
+    );
+    if (target.rows[0]) {
+      await lockCheckoutChainForSettlement(client, {
+        userId: String(target.rows[0].user_id),
+        sessionId: String(target.rows[0].id),
+      });
+    }
     const sessionResult = await client.query(
       `
         select *
@@ -95,6 +117,14 @@ async function applySubscriptionPaymentResult(result: PaymentStatusResult, event
     );
 
     if (result.internalStatus === 'paid' && !session.subscription_id) {
+      // A second paid session of one checkout chain (an older link the payer still paid) is held
+      // for manual review instead of adding a second period. See holdDuplicateCheckoutPayment.
+      const duplicate = await holdDuplicateCheckoutPayment(client, {
+        userId: session.user_id as string,
+        sessionId: session.id as string,
+        paymentRef: resolvedOrderId,
+      });
+      if (duplicate.held) return null;
       const activation = await activatePaidSubscription(client, {
         userId: session.user_id as string,
         plan: session.plan as 'secangkir' | 'kopi_susu' | 'signature' | 'founder',
@@ -129,14 +159,22 @@ async function applySubscriptionPaymentResult(result: PaymentStatusResult, event
           orderId: resolvedOrderId,
         }).catch((error) => log('warn', 'affiliate.commission_cancel_failed', { error: serializeError(error), orderId: resolvedOrderId }));
       }
-      await insertNotification(
-        client,
-        session.user_id as string,
-        'Pembayaran subscription gagal',
-        'Pembayaran belum berhasil. Kamu bisa coba lagi kapan saja.',
-        'warning',
-        { paymentRef: resolvedOrderId, status: result.rawStatus },
-      );
+      // A session the user already replaced with a newer checkout was never going to be paid:
+      // its link expiring later is not a failure worth telling them about.
+      if (isSupersededCheckoutSession(session)) {
+        log('info', 'subscription_payment.superseded_terminal_status', {
+          merchantOrderId: resolvedOrderId, status: result.internalStatus,
+        });
+      } else {
+        await insertNotification(
+          client,
+          session.user_id as string,
+          'Pembayaran subscription gagal',
+          'Pembayaran belum berhasil. Kamu bisa coba lagi kapan saja.',
+          'warning',
+          { paymentRef: resolvedOrderId, status: result.rawStatus },
+        );
+      }
     }
     return null;
   });

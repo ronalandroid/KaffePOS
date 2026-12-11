@@ -9,11 +9,13 @@ import { makeClientId, persistCache } from '../cache';
 import { markInserted } from '../dedupe';
 import { addPendingWrite } from '../sync';
 import { initialState } from '../defaults';
+import { assertDemoWriteAllowed, blockDemoWrite } from '@/lib/demoAccount';
 
 export const createMenuSlice: AppSlice<MenuSlice> = (set, get) => ({
   menu: initialState.menu,
 
   saveMenuItem: async (item) => {
+    assertDemoWriteAllowed();
     // ── Input Sanitization ──
     if (!item.id) { // Only for new items
       const validation = menuItemSchema.safeParse(item);
@@ -97,6 +99,7 @@ export const createMenuSlice: AppSlice<MenuSlice> = (set, get) => ({
   deleteMenuItem: async (id) => {
     const { storeId } = get();
     if (!storeId) return;
+    if (blockDemoWrite()) return;
     set(s => ({ menu: s.menu.filter(m => m.id !== id) }));
     persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
     try {

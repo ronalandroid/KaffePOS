@@ -9,6 +9,7 @@ import { X, Ban, Search, Printer, ChevronDown } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import PrintActionSheet from '@/components/pos/PrintActionSheet';
 import { TransactionCard } from '@/components/history/TransactionCard';
+import { getTransactionDisplayNumber } from '@/components/pos/posHelpers';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
 import type { SubscriptionAccess } from '@/lib/subscriptionAccess';
 import type { Transaction, TransactionItem } from '@/types';
@@ -73,6 +74,7 @@ export default function HistoryTab({
       if (!q) return true;
       return (
         t.id.toLowerCase().includes(q) ||
+        (t.order_number || '').toLowerCase().includes(q) ||
         (t.cashier || '').toLowerCase().includes(q) ||
         t.items.some(i => i.name.toLowerCase().includes(q)) ||
         t.method.toLowerCase().includes(q)
@@ -213,7 +215,7 @@ export default function HistoryTab({
             <div className="flex items-center justify-between mb-8">
               <div>
                 <h3 id="history-detail-title" className="text-xl font-semibold tracking-tight text-slate-900">Detail pesanan</h3>
-                <p className="text-slate-400 text-[10px] font-black uppercase tracking-widest mt-1">ID: {detail.id}</p>
+                <p className="text-slate-400 text-[10px] font-black uppercase tracking-widest mt-1">ID: {getTransactionDisplayNumber(detail)}</p>
               </div>
               <button type="button" onClick={closeDetailModal} className="p-3 bg-slate-100 rounded-full text-slate-500 hover:bg-slate-200 transition-colors"><X size={24}/></button>
             </div>
@@ -286,7 +288,7 @@ export default function HistoryTab({
             {...voidModal.dialogProps}
           >
             <h3 id="history-void-title" className="font-black text-lg text-red-600 mb-1">Void Transaksi?</h3>
-            <p className="text-slate-500 text-sm mb-4">{fRp(showVoid.total)} · {showVoid.id}</p>
+            <p className="text-slate-500 text-sm mb-4">{fRp(showVoid.total)} · {getTransactionDisplayNumber(showVoid)}</p>
             <label className="text-xs font-bold text-slate-500 mb-1 block">Alasan Void *</label>
             <input value={voidR} onChange={e=>setVoidR(e.target.value)}
               placeholder="Contoh: Salah input, customer cancel..."

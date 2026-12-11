@@ -21,6 +21,7 @@ import { ProfitLossPanel } from './ProfitLossPanel';
 import { CashRegisterPanel } from './CashRegisterPanel';
 import { KasOperasionalPanel } from './KasOperasionalPanel';
 import { ExpenseOpsPanel } from './ExpenseOpsPanel';
+import { useReportTransactions } from './useReportTransactions';
 
 type ToastApi = { showToast: (message: string, type?: 'success' | 'error' | 'warning' | 'info') => void };
 
@@ -33,7 +34,7 @@ const REPORT_PERIODS = [
 ] as const;
 
 export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastApi; subscriptionAccess: SubscriptionAccess }) {
-  const { transactions, expenses, inventory, menu, storeSettings, cashRegister = [] } = useStore();
+  const { transactions: localTransactions, expenses, inventory, menu, storeSettings, cashRegister = [], storeId, isOnline } = useStore();
   const { user, profile } = useAuth();
   const [period, setPeriod]     = useState<Period>('harian');
   const [customStart, setCustomStart] = useState(() => new Date().toISOString().slice(0, 10));
@@ -48,6 +49,14 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
   const [aiOpen,    setAiOpen]    = useState(false);
   const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [showCashRegisterModal, setShowCashRegisterModal] = useState(false);
+  const { transactions, status: reportDataStatus } = useReportTransactions({
+    storeId,
+    isOnline,
+    localTransactions,
+    period,
+    customStart,
+    customEnd,
+  });
   const canExportReports = subscriptionAccess.features.report_export;
   const canUseAdvancedPeriods = subscriptionAccess.features.report_advanced_periods;
   const canUseAiInsight = subscriptionAccess.features.ai_insight;
@@ -397,6 +406,13 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
   };
 
   const hasAnyReportData = filtered.length > 0 || filteredExp.length > 0 || filteredCR.length > 0;
+  const reportDataNotice = reportDataStatus === 'loading'
+    ? 'Memuat semua transaksi periode ini dari server. Angka di bawah bisa berubah setelah selesai.'
+    : reportDataStatus === 'failed' || reportDataStatus === 'local'
+      ? 'Laporan ini baru memakai transaksi yang tersimpan di perangkat, jadi bisa kurang lengkap. Sambungkan internet lalu buka laporan lagi.'
+      : reportDataStatus === 'truncated'
+        ? 'Periode ini punya terlalu banyak transaksi untuk dimuat sekaligus, jadi laporan hanya menghitung yang terbaru. Pilih rentang tanggal yang lebih pendek.'
+        : null;
 
   return (
     <div className="kaffe-app-bg kaffe-responsive-surface flex-1 flex flex-col overflow-hidden">
@@ -487,6 +503,12 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 pb-24 sm:p-5 lg:p-8 lg:pb-8 space-y-4">
+        {reportDataNotice && (
+          <p role="status" className="flex items-start gap-2 rounded-xl border border-[var(--brand-panel-border)] bg-white px-4 py-3 text-[13px] font-medium leading-relaxed text-slate-600">
+            <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-500" aria-hidden="true" />
+            {reportDataNotice}
+          </p>
+        )}
         {!hasAnyReportData && (
           <div className="kaffe-empty-state rounded-[20px] p-10 text-center">
             <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--brand-canvas)] text-stone-300">

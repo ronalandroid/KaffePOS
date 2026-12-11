@@ -34,6 +34,7 @@ export interface PrintData {
   customLine2?: string;
   transaction: {
     id: string;
+    order_number?: string | null;
     date: string;
     cashier: string;
     method: string;
@@ -187,7 +188,7 @@ export async function buildReceiptBytes(data: PrintData): Promise<Uint8Array> {
   if (data.headerText) line(data.headerText);
   divLine();
   add(CMD.ALIGN_LEFT);
-  if (data.showTrxId !== false) line('No: ' + data.transaction.id);
+  if (data.showTrxId !== false) line('No: ' + (data.transaction.order_number || data.transaction.id));
   line('Tgl: ' + fDate(data.transaction.date));
   if (data.showCashier !== false) line('Kasir: ' + data.transaction.cashier);
   divLine();
@@ -380,6 +381,8 @@ export async function printReceiptBrowser(data: PrintData): Promise<void> {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  // Store settings come from the API; never let them inject markup into the print window.
+  const logoPosition = data.logoPosition === 'left' || data.logoPosition === 'right' ? data.logoPosition : 'center';
   const itemHtml = data.transaction.items.map((item) => `
     <div class="item">
       <div class="item-name">${esc(item.name)}</div>
@@ -419,14 +422,14 @@ export async function printReceiptBrowser(data: PrintData): Promise<void> {
     </head>
     <body>
       <div class="receipt">
-        ${data.showLogoOnReceipt !== false && data.logoUrl ? `<div class="logo ${data.logoPosition || 'center'}"><img src="${data.logoUrl}" alt="logo" /></div>` : ''}
+        ${data.showLogoOnReceipt !== false && data.logoUrl ? `<div class="logo ${logoPosition}"><img src="${esc(data.logoUrl)}" alt="logo" /></div>` : ''}
         <div class="center title">${esc(data.storeName)}</div>
         ${data.tagline ? `<div class="center muted">${esc(data.tagline)}</div>` : ''}
         ${data.address ? `<div class="center muted">${esc(data.address)}</div>` : ''}
         ${data.phone ? `<div class="center muted">WA: ${esc(data.phone)}</div>` : ''}
         ${data.headerText ? `<div class="center">${esc(data.headerText)}</div>` : ''}
         <div class="divider">${esc(divider)}</div>
-        ${data.showTrxId !== false ? `<div class="muted">No: ${esc(data.transaction.id)}</div>` : ''}
+        ${data.showTrxId !== false ? `<div class="muted">No: ${esc(data.transaction.order_number || data.transaction.id)}</div>` : ''}
         <div class="muted">Tgl: ${esc(fDate(data.transaction.date))}</div>
         ${data.showCashier !== false ? `<div class="muted">Kasir: ${esc(data.transaction.cashier)}</div>` : ''}
         <div class="divider">${esc(divider)}</div>

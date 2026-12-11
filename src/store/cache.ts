@@ -21,6 +21,18 @@ export function makeClientId(prefix: string) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 }
 
+/** Always a v4 UUID, for ids the backend validates as UUID (sales, restocks). */
+export function makeClientUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // Older Android WebViews lack crypto.randomUUID; build the same v4 layout.
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {
+    const random = Math.floor(Math.random() * 16);
+    return (char === 'x' ? random : (random & 0x3) | 0x8).toString(16);
+  });
+}
+
 export function getPersistedThemeState() {
   if (typeof window === 'undefined') {
     return {

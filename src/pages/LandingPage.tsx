@@ -7,7 +7,6 @@ import {
   X,
   ArrowUp,
   Coffee,
-  Lock,
   HelpCircle,
   Shield,
   Cloud,
@@ -98,18 +97,12 @@ export default function LandingPage() {
     scrollToTarget(id);
   };
 
+  // The Android app is not distributed yet. The old APK under public/downloads was a
+  // debug build pointed at a retired backend, so this only explains that the app is
+  // not ready and points people to the web version.
   const handleDownload = (e: ReactMouseEvent<HTMLElement>) => {
     e.preventDefault();
-    if (!isAuthenticated) {
-      setShowDownloadWarning(true);
-    } else {
-      const link = document.createElement('a');
-      link.href = '/downloads/kaffepos-latest.apk';
-      link.download = 'kaffepos-v2.apk';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    }
+    setShowDownloadWarning(true);
   };
 
   const handleFeatureClick = (feature: MarketingFeature) => {
@@ -397,7 +390,7 @@ export default function LandingPage() {
                   className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full border border-slate-200/80 bg-slate-50/80 px-4 text-xs font-bold text-slate-600 transition-colors hover:bg-slate-100 sm:w-auto"
                 >
                   <Smartphone size={16} className="text-slate-500" />
-                  <span>APK Android</span>
+                  <span>Aplikasi Android</span>
                 </button>
               </div>
 
@@ -569,7 +562,7 @@ export default function LandingPage() {
                   Infrastruktur Kelas Produksi
                 </p>
                 <h2 className="mt-3 font-display text-3xl font-extrabold tracking-tight text-slate-900 md:text-4xl">
-                  Sinkronisasi Cloud Tanpa Kompromi dengan InsForge &amp; Mayar v2
+                  Data outlet di server KaffePOS, pembayaran lewat Mayar
                 </h2>
               </div>
               <p className="max-w-md text-sm font-medium leading-7 text-slate-600">
@@ -744,7 +737,7 @@ export default function LandingPage() {
             type="button"
             className="absolute inset-0 bg-slate-900/50 backdrop-blur-md animate-in fade-in duration-200"
             onClick={closeDownloadWarning}
-            aria-label="Tutup peringatan unduhan"
+            aria-label="Tutup info aplikasi Android"
           />
           <div
             ref={downloadModal.panelRef}
@@ -753,31 +746,35 @@ export default function LandingPage() {
             {...downloadModal.dialogProps}
           >
             <div className="mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-[#FF6A00]/20 bg-orange-50">
-              <Lock size={24} style={{ color: BRAND_ACCENT }} />
+              <Smartphone size={24} style={{ color: BRAND_ACCENT }} />
             </div>
             <h3
               id="download-warning-title"
               className="kaffe-safe-text mb-3 text-center font-display text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl"
             >
-              Unduh APK Kasir Khusus Outlet Terdaftar
+              Aplikasi Android belum tersedia
             </h3>
             <p className="kaffe-safe-text mb-7 text-center text-sm font-medium leading-7 text-slate-600 sm:text-base">
-              Untuk menjaga keamanan sinkronisasi InsForge Cloud dan lisensi perangkat, installer APK Android tersedia langsung di dalam Dashboard setelah Anda membuat akun outlet gratis.
+              Untuk sekarang, buka KaffePOS lewat browser di tablet, HP, atau laptop kamu. Akun yang sama bisa dipakai di semua perangkat.
             </p>
             <div className="flex flex-col gap-3">
               <button
                 type="button"
-                onClick={() => navigate('/register')}
+                onClick={() => {
+                  // A logged-in owner already has an account: send them to their dashboard, not to sign-up.
+                  closeDownloadWarning();
+                  navigate(isAuthenticated ? '/' : '/register');
+                }}
                 className="w-full rounded-2xl bg-[#FF6A00] py-4 text-sm font-extrabold text-white shadow-premium transition-colors hover:bg-[#FF8A1C]"
               >
-                Buat Akun Outlet Gratis (14 Hari)
+                {isAuthenticated ? 'Buka Dashboard' : 'Mulai Trial 14 Hari'}
               </button>
               <button
                 type="button"
                 onClick={closeDownloadWarning}
                 className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-3.5 text-xs font-extrabold uppercase tracking-wider text-slate-600 transition-colors hover:bg-slate-100"
               >
-                Tutup Jendela
+                Tutup
               </button>
             </div>
           </div>
@@ -956,7 +953,7 @@ export default function LandingPage() {
 
               <div className="mt-8 flex flex-col items-center justify-between gap-4 border-t border-slate-100 pt-6 sm:flex-row">
                 <div className="kaffe-safe-text font-mono text-xs font-bold text-slate-400">
-                  InsForge Cloud RLS &bull; Mayar API v2 Verified &bull; 2026
+                  PostgreSQL &bull; Mayar API v2 &bull; 2026
                 </div>
                 <button
                   type="button"

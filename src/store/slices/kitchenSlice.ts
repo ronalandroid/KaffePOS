@@ -13,6 +13,7 @@ import { saveKitchenToLS } from '../cache';
 import { mergeKitchenOrder, sortKitchenOrders } from '../merge';
 import { updateSyncIndicators } from '../sync';
 import { initialState } from '../defaults';
+import { assertDemoWriteAllowed } from '@/lib/demoAccount';
 
 // ── Kitchen realtime singletons (module-scoped, shared across the store) ──
 let kitchenRealtimeCleanup: (() => void) | null = null;
@@ -97,6 +98,7 @@ export const createKitchenSlice: AppSlice<KitchenSlice> = (set, get) => ({
   },
 
   updateKitchenOrder: async (id, status, reason) => {
+    assertDemoWriteAllowed();
     const storeId = get().storeId;
     if (!storeId) throw new Error('Store belum dimuat.');
     if (!get().isOnline) {
@@ -139,6 +141,7 @@ export const createKitchenSlice: AppSlice<KitchenSlice> = (set, get) => ({
   },
 
   updateKitchenItem: async (id, status) => {
+    assertDemoWriteAllowed();
     const storeId = get().storeId;
     if (!storeId) throw new Error('Store belum dimuat.');
     if (!get().isOnline) {

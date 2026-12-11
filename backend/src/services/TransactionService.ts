@@ -25,8 +25,79 @@ import {
   type UnitConversionRecord,
 } from '../lib/stockEngine';
 
+import {
+  PLAN_LIMIT_REACHED_CODE,
+  buildTransactionLimitMessage,
+  resolveMonthlyTransactionLimit,
+} from '../lib/transactionLimit';
+import { ApiErrorWithCode } from '../core/errorHandler';
+
 import { checkChallengeCompletionForUser } from '../routes/challenges';
 import { domainEventBus } from '../architecture/eventBus';
+
+type StockShortfall = {
+  inventoryId: string | null;
+  name: string;
+  reason: 'missing_ingredient' | 'insufficient_stock';
+  required: number;
+  stockBefore: number | null;
+};
+
+/**
+ * Runs side work (open bill status, challenges, notifications) inside the checkout
+ * transaction without letting its failure poison the sale. A failed statement aborts a
+ * Postgres transaction, and a swallowed error would turn the final COMMIT into a silent
+ * ROLLBACK, so each step runs behind its own savepoint.
+ */
+async function runBestEffort(
+  client: PoolClient,
+  savepoint: string,
+  event: string,
+  context: Record<string, unknown>,
+  step: () => Promise<unknown>,
+) {
+  await client.query(`savepoint ${savepoint}`);
+  try {
+    await step();
+    await client.query(`release savepoint ${savepoint}`);
+  } catch (err) {
+    await client.query(`rollback to savepoint ${savepoint}`);
+    log('warn', event, { error: serializeError(err), ...context });
+  }
+}
+
+async function enforceMonthlyTransactionLimit(client: PoolClient, storeId: string, saleDate: string) {
+  const ownerResult = await client.query(
+    `
+      select s.owner_id, p.tier, p.is_pro, p.pro_plan, p.pro_expires_at, p.tier_expires_at
+      from public.stores s
+      left join public.profiles p on p.id = s.owner_id
+      where s.id = $1
+      limit 1
+    `,
+    [storeId],
+  );
+  const owner = ownerResult.rows[0];
+  const limit = resolveMonthlyTransactionLimit(owner);
+  if (limit === -1) return null;
+
+  // Serialize free-plan checkouts of one store so two devices cannot both record sale 100.
+  await client.query(`select pg_advisory_xact_lock(hashtextextended('transaction-limit:' || $1::text, 0))`, [storeId]);
+  const usage = await client.query(
+    `
+      select count(*)::int as used
+      from public.transactions
+      where store_id = $1
+        and coalesce(is_void, false) = false
+        and date >= (date_trunc('month', $2::timestamptz at time zone 'Asia/Jakarta') at time zone 'Asia/Jakarta')
+        and date < ((date_trunc('month', $2::timestamptz at time zone 'Asia/Jakarta') + interval '1 month') at time zone 'Asia/Jakarta')
+    `,
+    [storeId, saleDate],
+  );
+  const used = Number(usage.rows[0]?.used ?? 0);
+  if (used < limit) return null;
+  return { limit, used, ownerId: owner?.owner_id ? String(owner.owner_id) : null };
+}
 
 async function getStoreNotificationContext(client: PoolClient, storeId: string) {
   const result = await client.query(
@@ -224,19 +295,49 @@ async function notifyAfterCheckout(client: PoolClient, input: {
   }
 }
 
+async function notifyOfflineStockShortfall(client: PoolClient, input: {
+  storeId: string;
+  transactionId: string;
+  orderLabel: string;
+  shortfalls: StockShortfall[];
+}) {
+  const store = await getStoreNotificationContext(client, input.storeId);
+  if (!store) return;
+  const names = [...new Set(input.shortfalls.map((entry) => entry.name))].slice(0, 5).join(', ');
+  await insertDedupedNotification(client, {
+    userId: store.ownerId,
+    storeId: input.storeId,
+    title: 'Stok perlu dicek setelah sinkron offline',
+    message: `Transaksi offline ${input.orderLabel} sudah tercatat, tapi stok ${names} tidak cukup atau bahannya sudah dihapus saat disinkronkan. Cek stok lalu lakukan stok opname.`,
+    type: 'stock',
+    category: 'stock',
+    dedupeKey: `offline-stock-shortfall:${input.transactionId}`,
+    metadata: { transactionId: input.transactionId, shortfalls: input.shortfalls },
+    hours: 24 * 31,
+  });
+}
+
 export class TransactionService {
-  static async listTransactions(storeId: string, userId: string, pagination: { limit: number; offset: number }) {
+  static async listTransactions(
+    storeId: string,
+    userId: string,
+    pagination: { limit: number; offset: number },
+    range: { from?: string; to?: string } = {},
+  ) {
     const result = await withTransaction(async (client) => {
       await assertStoreOwned(client, storeId, userId);
+      // Reports page through a date range; id breaks ties so offset paging is stable.
       return client.query(
         `
           select ${transactionColumns}
           from public.transactions
           where store_id = $1
-          order by date desc, created_at desc
+            and ($4::timestamptz is null or date >= $4::timestamptz)
+            and ($5::timestamptz is null or date <= $5::timestamptz)
+          order by date desc, created_at desc, id desc
           limit $2 offset $3
         `,
-        [storeId, pagination.limit, pagination.offset],
+        [storeId, pagination.limit, pagination.offset, range.from ?? null, range.to ?? null],
       );
     });
     return result.rows.map((row: Record<string, unknown>) => normalizeTransaction(row));
@@ -307,7 +408,31 @@ export class TransactionService {
           transaction: existing.rows[0],
           kitchenOrder,
           replayed: true,
+          limitReached: null,
         };
+      }
+
+      const isOfflineReplay = payload.offline_replay === true;
+      const limitReached = await enforceMonthlyTransactionLimit(client, payload.store_id, payload.date);
+      if (limitReached) {
+        if (isOfflineReplay && limitReached.ownerId) {
+          // The sale already happened offline and the device keeps it. Tell the owner so the
+          // held sale is not missed; it can be sent again after upgrading.
+          const ownerId = limitReached.ownerId;
+          await runBestEffort(client, 'checkout_limit_notice', 'transaction.limit_notice_failed', { transactionId: payload.id }, () =>
+            insertDedupedNotification(client, {
+              userId: ownerId,
+              storeId: payload.store_id,
+              title: 'Transaksi offline tertahan',
+              message: `Transaksi ${payload.order_number || payload.id} senilai ${new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Math.max(0, Math.round(Number(payload.total ?? 0))))} belum tercatat karena batas ${limitReached.limit} transaksi paket Secangkir bulan ini sudah tercapai. Transaksi ini tetap tersimpan di perangkat kasir. Upgrade ke Kopi Susu, lalu buka Pusat Sinkronisasi dan ketuk Ulangi.`,
+              type: 'warning',
+              category: 'subscription',
+              dedupeKey: `offline-sale-held:${payload.id}`,
+              metadata: { transactionId: payload.id, limit: limitReached.limit, used: limitReached.used },
+              hours: 24 * 31,
+            }));
+        }
+        return { transaction: null, kitchenOrder: null, replayed: false, limitReached };
       }
 
       const safeSubtotal = Math.max(0, Math.round(payload.subtotal));
@@ -323,6 +448,7 @@ export class TransactionService {
       const safePax = Math.max(1, Math.round(Number(payload.pax ?? 1)));
 
       let computedCogs = 0;
+      const stockShortfalls: StockShortfall[] = [];
       const conversionResult = await client.query(
         `
           select ingredient_id, from_unit, to_unit, ratio, is_active
@@ -380,6 +506,17 @@ export class TransactionService {
 
           const inventoryRow = inventoryResult.rows[0];
           if (!inventoryRow) {
+            if (isOfflineReplay) {
+              // The sale was already paid offline; a deleted ingredient must not erase it.
+              stockShortfalls.push({
+                inventoryId: inventoryId || null,
+                name: String(item.name),
+                reason: 'missing_ingredient',
+                required: 0,
+                stockBefore: null,
+              });
+              continue;
+            }
             throw new ApiError(400, 'Bahan inventory tidak ditemukan untuk menu yang dijual.');
           }
 
@@ -403,7 +540,18 @@ export class TransactionService {
 
           const stockBefore = toNumber(inventoryRow.stock);
           if (stockBefore < requiredQty) {
-            throw new ApiError(400, `Stok ${inventoryRow.name} tidak cukup untuk checkout.`);
+            if (!isOfflineReplay) {
+              throw new ApiError(400, `Stok ${inventoryRow.name} tidak cukup untuk checkout.`);
+            }
+            // Offline sale already served: record it and let stock go below zero so the
+            // owner sees the gap instead of losing the revenue.
+            stockShortfalls.push({
+              inventoryId: String(inventoryRow.id),
+              name: String(inventoryRow.name),
+              reason: 'insufficient_stock',
+              required: requiredQty,
+              stockBefore,
+            });
           }
 
           const stockAfter = stockBefore - requiredQty;
@@ -434,6 +582,7 @@ export class TransactionService {
         `
           insert into public.transactions (
             id,
+            order_number,
             store_id,
             date,
             items,
@@ -456,7 +605,7 @@ export class TransactionService {
             is_void,
             created_at
           ) values (
-            $1, $2, $3::timestamptz, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, now()
+            $1, $21, $2, $3::timestamptz, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, now()
           )
           returning ${transactionColumns}
         `,
@@ -481,45 +630,61 @@ export class TransactionService {
           safeOrderType,
           payload.table_number ?? null,
           safePax,
+          payload.order_number ?? null,
         ],
       );
 
+      const logContext = { transactionId: payload.id };
       if (payload.open_bill_id) {
-        await client.query(
-          `
-            update public.open_bills
-            set status = 'paid', updated_at = now()
-            where id = $1 and store_id = $2
-          `,
-          [payload.open_bill_id, payload.store_id],
-        ).catch(() => {});
+        await runBestEffort(client, 'checkout_open_bill', 'transaction.open_bill_update_failed', logContext, () =>
+          client.query(
+            `
+              update public.open_bills
+              set status = 'paid', updated_at = now()
+              where id = $1 and store_id = $2
+            `,
+            [payload.open_bill_id, payload.store_id],
+          ));
       }
 
       const kitchenOrder = await createKitchenOrderFromTransaction(client, payload, authUser);
-      await checkChallengeCompletionForUser(client, {
-        storeId: payload.store_id,
-        userId: authUser.id,
-        metrics: { transactionId: payload.id },
-      }).catch((err) => {
-        log('warn', 'transaction.challenge_check_failed', { error: serializeError(err), transactionId: payload.id });
-      });
-      await notifyAfterCheckout(client, {
-        storeId: payload.store_id,
-        transactionId: payload.id,
-        cashierUserId: authUser.id,
-        cashierName: payload.cashier,
-        total: safeTotal,
-        date: payload.date,
-      }).catch((err) => {
-        log('warn', 'transaction.notify_failed', { error: serializeError(err), transactionId: payload.id });
-      });
+      await runBestEffort(client, 'checkout_challenges', 'transaction.challenge_check_failed', logContext, () =>
+        checkChallengeCompletionForUser(client, {
+          storeId: payload.store_id,
+          userId: authUser.id,
+          metrics: { transactionId: payload.id },
+        }));
+      await runBestEffort(client, 'checkout_notify', 'transaction.notify_failed', logContext, () =>
+        notifyAfterCheckout(client, {
+          storeId: payload.store_id,
+          transactionId: payload.id,
+          cashierUserId: authUser.id,
+          cashierName: payload.cashier,
+          total: safeTotal,
+          date: payload.date,
+        }));
+      if (stockShortfalls.length > 0) {
+        log('warn', 'transaction.offline_replay_stock_shortfall', { ...logContext, shortfalls: stockShortfalls });
+        await runBestEffort(client, 'checkout_shortfall_notice', 'transaction.shortfall_notice_failed', logContext, () =>
+          notifyOfflineStockShortfall(client, {
+            storeId: payload.store_id,
+            transactionId: payload.id,
+            orderLabel: payload.order_number || payload.id,
+            shortfalls: stockShortfalls,
+          }));
+      }
 
       return {
         transaction: insertResult.rows[0],
         kitchenOrder,
         replayed: false,
+        limitReached: null,
       };
     });
+
+    if (result.limitReached) {
+      throw new ApiErrorWithCode(403, buildTransactionLimitMessage(result.limitReached.limit), PLAN_LIMIT_REACHED_CODE);
+    }
 
     if (!result.replayed) {
       domainEventBus.publish({

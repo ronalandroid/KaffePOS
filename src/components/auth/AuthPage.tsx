@@ -20,6 +20,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { AuthMode, getAuthModeFromLocation, getAuthPathForMode } from '@/utils/authFlow';
 import { getPasswordResetParams } from '@/utils/authFlow';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
+import { clearVerificationFlowToken } from '@/lib/verificationFlow';
 import { LOGO_ICON, brandHighlights } from './authContent';
 import { AuthPreviewStage, AuthMobilePreviewStrip } from './AuthPreviewPanels';
 export default function AuthPage() {
@@ -169,7 +170,9 @@ export default function AuthPage() {
     setErr('');
     setOk('');
     try {
-      const result = await resendVerification(email.trim());
+      // After a sign-up the code screen asks for the sign-up code; from the login form (an
+      // owner account that was never verified) it asks for the code of the existing login.
+      const result = await resendVerification(email.trim(), mode === 'register' ? 'register' : 'login');
       if (result.error) {
         setErr(result.error || 'Gagal mengirim ulang email verifikasi.');
         return;
@@ -177,12 +180,17 @@ export default function AuthPage() {
 
       setOk('Kode verifikasi baru sudah dikirim lewat email.');
       setResendCooldown(60);
+      if (mode === 'login') {
+        // Open the code entry so an unverified login can be confirmed right here.
+        setVerificationCode('');
+        setRegistered(true);
+      }
     } catch (error) {
       setErr(normalizeUserFacingError(error, 'Gagal mengirim ulang email verifikasi.'));
     } finally {
       setResending(false);
     }
-  }, [email, resendCooldown, resendVerification]);
+  }, [email, mode, resendCooldown, resendVerification]);
 
   const handleVerificationCheck = useCallback(async () => {
     if (verificationCode.replace(/\D/g, '').length !== 6) {
@@ -195,7 +203,7 @@ export default function AuthPage() {
     setConfirming(true);
 
     try {
-      const result = await verifyEmailCode(email.trim(), verificationCode);
+      const result = await verifyEmailCode(email.trim(), verificationCode, mode === 'register' ? 'register' : 'login');
       if (result.error) {
         setErr(result.error);
         return;
@@ -216,7 +224,7 @@ export default function AuthPage() {
     } finally {
       setConfirming(false);
     }
-  }, [email, navigate, pass, signIn, verificationCode, verifyEmailCode, switchMode, redirectUrl]);
+  }, [email, mode, navigate, pass, signIn, verificationCode, verifyEmailCode, switchMode, redirectUrl]);
 
   const handleCancelVerification = useCallback(() => {
     setRegistered(false);
@@ -228,6 +236,7 @@ export default function AuthPage() {
     setResendCooldown(0);
     localStorage.removeItem('kaffepos_registered_email');
     sessionStorage.removeItem('kaffepos_registered_email');
+    clearVerificationFlowToken();
   }, []);
 
   const submit = async () => {
@@ -371,7 +380,7 @@ export default function AuthPage() {
   const authDescription = mode === 'login'
     ? 'Lanjutkan operasional kafe Anda dengan akses backoffice yang mudah dan aman.'
     : mode === 'register'
-      ? 'Bergabunglah dengan ratusan pengusaha kafe lainnya dalam ekosistem KaffePOS.'
+      ? 'Coba semua fitur Signature gratis selama 14 hari, tanpa kartu kredit.'
       : mode === 'forgot'
         ? 'Tautan reset sandi akan segera dikirim ke alamat email terdaftar Anda.'
         : invalidResetLink

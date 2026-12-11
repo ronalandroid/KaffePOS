@@ -17,32 +17,23 @@ import {
   resolveSubscriptionPaymentConfig,
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
-  buildSubscriptionQuoteOrThrow,
+  buildSubscriptionQuoteForUser,
   paymentCreateRateLimiter,
-  ensureProfile,
   syncProfileSubscriptionState,
-  env,
   insertNotification,
   sendTrialReminderEmail,
   log,
   serializeError,
-  getMayarWebhookUrl,
 } from '../core';
+import { runSubscriptionCheckout } from '../lib/subscriptionCheckoutFlow';
 import {
   listSubscriptionPaymentMethods,
 } from '../lib/subscriptionBilling';
-import { createPaymentProvider, getActivePaymentProviderName } from '../payments/payment-provider.factory';
+import { getActivePaymentProviderName } from '../payments/payment-provider.factory';
 
 const router = Router();
 
 const PAID_PLANS = new Set(['kopi_susu', 'signature', 'founder']);
-
-function createSubscriptionOrderId(providerName: string, userId: string, plan: string, billingCycle: string) {
-  const prefix = providerName.toUpperCase();
-  const planCode = plan.replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase() || 'SUB';
-  const cycleCode = billingCycle.replace(/[^a-z0-9]/gi, '').slice(0, 1).toUpperCase() || 'M';
-  return `${prefix}-${planCode}${cycleCode}-${userId.slice(0, 8)}-${Date.now().toString(36)}`;
-}
 
 function resolveProfilePlan(profile: Record<string, unknown> | null | undefined) {
   if (!profile) return 'secangkir';
@@ -354,7 +345,7 @@ router.post('/api/subscriptions/payments/quote', requirePermission('can_manage_b
   try {
     const payload = subscriptionPaymentRequestSchema.parse(req.body);
     const paymentConfig = resolveSubscriptionPaymentConfig();
-    const baseQuote = buildSubscriptionQuoteOrThrow(payload);
+    const baseQuote = await buildSubscriptionQuoteForUser(pool, req.authUser!.id, payload);
     const quote = paymentConfig.onlinePaymentAvailable
       ? baseQuote
       : {
@@ -377,7 +368,7 @@ router.post('/api/subscriptions/payments/create', requirePermission('can_manage_
     const paymentConfig = requireOnlineSubscriptionPayment();
 
     const payload = subscriptionPaymentRequestSchema.parse(req.body);
-    const quote = buildSubscriptionQuoteOrThrow(payload);
+    const quote = await buildSubscriptionQuoteForUser(pool, req.authUser!.id, payload);
     const amount = quote.total;
     if (amount <= 0) {
       throw new ApiError(400, 'Total pembayaran tidak valid untuk transaksi Midtrans.');
@@ -413,100 +404,28 @@ router.post('/api/subscriptions/payments/create', requirePermission('can_manage_
         );
       `);
 
-    const existingPending = await pool.query(
-      `
-        select
-          id,
-          plan,
-          billing_cycle,
-          amount,
-          currency_code,
-          midtrans_order_id,
-          redirect_url,
-          payment_type,
-          transaction_status,
-          expires_at,
-          paid_at,
-          settled_at,
-          created_at,
-          updated_at
-        from public.subscription_payment_sessions
-        where user_id = $1
-          and plan = $2
-          and billing_cycle = $3
-          and amount = $4
-          and coalesce(metadata->>'selectedPaymentMethod', '') = $5
-          and coalesce(metadata->>'voucherCode', '') = $6
-          and transaction_status = 'pending'
-          and (expires_at is null or expires_at > now())
-        order by created_at desc
-        limit 1
-      `,
-      [req.authUser!.id, payload.plan, payload.billingCycle, amount, payload.paymentMethod, voucherCode],
-    );
+    const outcome = await runSubscriptionCheckout({
+      user: req.authUser!,
+      plan: payload.plan,
+      billingCycle: payload.billingCycle,
+      paymentMethod: payload.paymentMethod,
+      amount,
+      voucherCode,
+      quote,
+      providerName: activeProvider,
+      paymentConfig,
+    });
 
-    if (existingPending.rows[0]) {
+    if (outcome.reused) {
       res.status(200).json({
         reused: true,
-        payment: normalizeSubscriptionPaymentSession(existingPending.rows[0]),
+        payment: normalizeSubscriptionPaymentSession(outcome.row),
         quote,
       });
       return;
     }
 
-    const profile = await withTransaction(async (client) => {
-      const ensuredProfile = await ensureProfile(client, req.authUser!);
-      await syncProfileSubscriptionState(client, req.authUser!.id);
-      return ensuredProfile;
-    });
-
-    const storeResult = await pool.query(
-      `select id, store_name from public.stores where owner_id = $1 order by created_at asc limit 1`,
-      [req.authUser!.id],
-    );
-    const store = storeResult.rows[0];
-    const orderId = createSubscriptionOrderId(activeProvider, req.authUser!.id, payload.plan, payload.billingCycle);
-    const provider = createPaymentProvider(activeProvider);
-    const dueMinutes = env.MAYAR_PAYMENT_DUE_MINUTES;
-    const callbackUrl = getMayarWebhookUrl();
-    const payment = await provider.createPayment({
-      merchantOrderId: orderId,
-      amount,
-      productDetails: `Langganan ${quote.planName} (${payload.billingCycle})`,
-      customerName: (profile.display_name as string | null) ?? (profile.username as string | null) ?? 'KaffePOS User',
-      customerEmail: (profile.email as string | null) ?? req.authUser!.email ?? null,
-      paymentMethod: payload.paymentMethod,
-      returnUrl: env.MAYAR_REDIRECT_URL ?? `${env.WEB_BASE_URL}/settings?billing=success&provider=${activeProvider}`,
-      itemDetails: [{ name: `Langganan ${quote.planName}`, price: amount, quantity: 1 }],
-      metadata: { kind: 'subscription', plan: payload.plan, billingCycle: payload.billingCycle },
-    });
-
-    const sessionId = randomUUID();
-    const inserted = await pool.query(
-      `
-        insert into public.subscription_payment_sessions (
-          id, user_id, store_id, plan, billing_cycle, amount, currency_code,
-          midtrans_order_id, redirect_url, transaction_status, expires_at, metadata, updated_at,
-          provider, provider_reference, merchant_order_id, payment_url, va_number, qr_string,
-          payment_method, provider_status, internal_status
-        ) values (
-          $1, $2, $3, $4, $5, $6, 'IDR', $7, $8, 'pending', now() + ($9::int || ' minutes')::interval, $10::jsonb, now(),
-          $16, $11, $7, $8, $12, $13, $14, $15, 'pending'
-        )
-        returning id, plan, billing_cycle, amount, currency_code, midtrans_order_id, redirect_url,
-          payment_type, transaction_status, expires_at, paid_at, settled_at, created_at, updated_at,
-          provider, provider_reference, merchant_order_id, payment_url, va_number, qr_string,
-          payment_method, provider_status, internal_status
-      `,
-      [
-        sessionId, req.authUser!.id, store?.id ?? null, payload.plan, payload.billingCycle, amount,
-        orderId, payment.paymentUrl, dueMinutes,
-        JSON.stringify({ env: paymentConfig.environment, paymentMode: paymentConfig.mode, callbackUrl, selectedPaymentMethod: payload.paymentMethod, voucherCode, quote, storeName: store?.store_name ?? null, providerTransactionId: payment.providerTransactionId ?? null, providerRaw: payment.raw }),
-        payment.providerReference, payment.vaNumber, payment.qrString, payment.paymentMethod, payment.providerStatus, activeProvider,
-      ],
-    );
-
-    res.status(201).json({ reused: false, payment: normalizeSubscriptionPaymentSession(inserted.rows[0]), quote });
+    res.status(201).json({ reused: false, payment: normalizeSubscriptionPaymentSession(outcome.row), quote });
   } catch (error) {
     next(error);
   }
