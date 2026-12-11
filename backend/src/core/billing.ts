@@ -250,7 +250,15 @@ export async function relabelReusedCheckoutMethod(
  */
 export async function prepareSubscriptionCheckout(
   client: Pick<PoolClient, 'query'>,
-  input: { userId: string; plan: string; billingCycle: string; amount: number; voucherCode?: string | null },
+  input: {
+    userId: string;
+    plan: string;
+    billingCycle: string;
+    amount: number;
+    voucherCode?: string | null;
+    /** Id of the session the caller is about to reserve. Stored on every session it supersedes. */
+    supersededBySessionId?: string | null;
+  },
 ): Promise<Record<string, unknown> | null> {
   const voucherCode = normalizeSubscriptionVoucherCode(input.voucherCode) ?? '';
   await client.query(
@@ -282,20 +290,24 @@ export async function prepareSubscriptionCheckout(
   }
 
   if (pending.rows.length > 0) {
-    // Local status only: if the buyer still pays an old link, the webhook settles it as usual and
-    // activatePaidSubscription adds that period too, so no payment is lost.
+    // Local status only: the old Mayar link stays payable. supersededBySessionId links the old and
+    // new session into one checkout chain, so holdDuplicateCheckoutPayment credits only one paid
+    // session per chain and holds a second payment for manual review.
     await client.query(
       `
         update public.subscription_payment_sessions
         set
           internal_status = 'cancelled',
           transaction_status = 'superseded',
-          metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('supersededAt', now()),
+          metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
+            'supersededAt', now(),
+            'supersededBySessionId', $2::text
+          ),
           updated_at = now()
         where id = any($1::uuid[])
           and subscription_id is null
       `,
-      [pending.rows.map((row) => row.id)],
+      [pending.rows.map((row) => row.id), input.supersededBySessionId ?? null],
     );
   }
 
@@ -341,6 +353,127 @@ export async function prepareSubscriptionCheckout(
   }
 
   return null;
+}
+
+/** Longest supersede chain holdDuplicateCheckoutPayment follows. */
+const CHECKOUT_CHAIN_MAX_DEPTH = 20;
+
+/**
+ * Called for a paid checkout session before activatePaidSubscription credits it.
+ *
+ * Sessions that superseded one another (metadata.supersededBySessionId, written by
+ * prepareSubscriptionCheckout) are one purchase: the payer changed the voucher or amount and got a
+ * new link, but every older Mayar link stays payable. Only the first paid session of such a chain
+ * is credited. A later payment in the same chain is not added as a second period: the session is
+ * marked metadata.manualReview = 'duplicate_checkout_payment' and logged, so an admin can refund it
+ * or credit it by hand with /api/admin/subscriptions/activate. Holding is the safe default because
+ * proration and refunds are not decided yet, and the money stays recorded on the session (paid_at).
+ *
+ * When the session is credited, the other still-open sessions of its chain are closed, so a later
+ * checkout does not reuse one of them and turn a new purchase into a held duplicate.
+ *
+ * Takes the per-user activation lock that activatePaidSubscription also takes, so two sessions of
+ * one chain settled at the same time are checked one after the other.
+ */
+export async function holdDuplicateCheckoutPayment(
+  client: PoolClient,
+  input: { userId: string; sessionId: string; paymentRef: string },
+): Promise<{ held: boolean; duplicateOfSessionId: string | null }> {
+  await client.query(
+    `select pg_advisory_xact_lock(hashtextextended('subscription-activation:' || $1::text, 0))`,
+    [input.userId],
+  );
+
+  const chain = await client.query(
+    `
+      with recursive chain(id, depth) as (
+        select ps.id, 0
+        from public.subscription_payment_sessions ps
+        where ps.id = $1::uuid and ps.user_id = $2
+        union
+        select s.id, c.depth + 1
+        from chain c
+        join public.subscription_payment_sessions cs on cs.id = c.id
+        join public.subscription_payment_sessions s
+          on s.user_id = $2
+         and s.id <> cs.id
+         and (
+           s.metadata->>'supersededBySessionId' = cs.id::text
+           or cs.metadata->>'supersededBySessionId' = s.id::text
+         )
+        where c.depth < $3
+      )
+      select distinct s.id, s.subscription_id, s.internal_status, s.transaction_status, s.created_at
+      from chain c
+      join public.subscription_payment_sessions s on s.id = c.id
+      where s.id <> $1::uuid
+      order by s.created_at asc
+    `,
+    [input.sessionId, input.userId, CHECKOUT_CHAIN_MAX_DEPTH],
+  );
+  const siblings = chain.rows as Record<string, unknown>[];
+  const credited = siblings.find((row) => row.subscription_id != null);
+
+  if (credited) {
+    const marked = await client.query(
+      `
+        update public.subscription_payment_sessions
+        set
+          metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
+            'manualReview', 'duplicate_checkout_payment',
+            'duplicateOfSessionId', $2::text,
+            'manualReviewAt', now()
+          ),
+          updated_at = now()
+        where id = $1
+          and subscription_id is null
+          and coalesce(metadata->>'manualReview', '') = ''
+        returning id
+      `,
+      [input.sessionId, String(credited.id)],
+    );
+    log('error', 'subscription_payment.duplicate_checkout_payment_held', {
+      userId: input.userId,
+      sessionId: input.sessionId,
+      paymentRef: input.paymentRef,
+      duplicateOfSessionId: credited.id,
+    });
+    // Tell the user once, not on every webhook retry.
+    if (marked.rows.length > 0) {
+      await insertNotification(
+        client,
+        input.userId,
+        'Pembayaran kedua belum ditambahkan',
+        `Kami menerima pembayaran ${input.paymentRef} untuk paket yang sudah kamu bayar lewat link sebelumnya. Pembayaran ini belum ditambahkan ke masa langganan. Hubungi tim KaffePOS dengan kode ${input.paymentRef} agar bisa diproses.`,
+        'warning',
+        { paymentRef: input.paymentRef, duplicateOfSessionId: credited.id },
+      );
+    }
+    return { held: true, duplicateOfSessionId: String(credited.id) };
+  }
+
+  const openSiblingIds = siblings
+    .filter((row) => ['pending', 'unknown', 'creating'].includes(String(row.internal_status ?? row.transaction_status)))
+    .map((row) => row.id);
+  if (openSiblingIds.length > 0) {
+    await client.query(
+      `
+        update public.subscription_payment_sessions
+        set
+          internal_status = 'cancelled',
+          transaction_status = 'superseded',
+          metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
+            'supersededAt', coalesce(metadata->'supersededAt', to_jsonb(now())),
+            'closedByPaidSessionId', $2::text
+          ),
+          updated_at = now()
+        where id = any($1::uuid[])
+          and subscription_id is null
+      `,
+      [openSiblingIds, input.sessionId],
+    );
+  }
+  return { held: false, duplicateOfSessionId: null };
 }
 
 /**

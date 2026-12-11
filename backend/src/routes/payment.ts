@@ -10,6 +10,7 @@ import {
   log,
   withTransaction,
   activatePaidSubscription,
+  holdDuplicateCheckoutPayment,
   requireOnlineSubscriptionPayment,
   subscriptionPaymentRequestSchema,
   buildSubscriptionQuoteForUser,
@@ -210,6 +211,7 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
       throw new ApiError(400, 'Jumlah pembayaran tidak sesuai.');
     }
     const paidAt = checked.paidAt ?? new Date().toISOString();
+    let heldForReview = false;
     await withTransaction(async (client) => {
       // Lock the session row so this manual check can't race the webhook path into
       // a double activation; re-read subscription_id under the lock.
@@ -238,6 +240,15 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
         [session.id, checked.providerReference, checked.paymentMethod, checked.rawStatus, checked.internalStatus, paidAt],
       );
       if (checked.internalStatus === 'paid' && !alreadyActivated) {
+        const duplicate = await holdDuplicateCheckoutPayment(client, {
+          userId: session.user_id as string,
+          sessionId: session.id,
+          paymentRef: checked.merchantOrderId ?? String(session.merchant_order_id ?? session.midtrans_order_id),
+        });
+        if (duplicate.held) {
+          heldForReview = true;
+          return;
+        }
         await activatePaidSubscription(client, {
           userId: session.user_id as string,
           plan: session.plan,
@@ -251,7 +262,13 @@ router.post('/api/payments/:paymentId/check', requirePermission('can_manage_bill
         });
       }
     });
-    res.json({ paymentId: session.id, provider: checkProvider, status: checked.internalStatus, merchantOrderId: checked.merchantOrderId });
+    res.json({
+      paymentId: session.id,
+      provider: checkProvider,
+      status: checked.internalStatus,
+      merchantOrderId: checked.merchantOrderId,
+      ...(heldForReview ? { manualReview: true } : {}),
+    });
   } catch (error) {
     next(error);
   }

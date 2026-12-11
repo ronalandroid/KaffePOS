@@ -8,6 +8,11 @@
  *      that row and is told to wait instead of opening a second gateway payment.
  *   2. The gateway call, outside any transaction.
  *   3. Short transaction: store the payment link on the reserved row, or mark it failed.
+ *
+ * A newer checkout with another amount or voucher can supersede the reserved row while step 2 runs.
+ * Step 3 then keeps the link off the cancelled row (it goes to metadata only, for reconciliation)
+ * and answers 409, so the payer is never sent to a cancelled session's link. If the payer pays it
+ * anyway, holdDuplicateCheckoutPayment (core/billing.ts) credits only one session per chain.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -31,6 +36,12 @@ import type { CreatePaymentResult, PaymentProviderName } from '../payments/payme
 
 export const CHECKOUT_IN_PROGRESS_MESSAGE =
   'Link pembayaran untuk paket ini sedang dibuat. Tunggu beberapa detik, lalu tekan Bayar Sekarang lagi.';
+
+export const CHECKOUT_SUPERSEDED_MESSAGE =
+  'Pembayaran ini sudah diganti oleh permintaan yang lebih baru. Tekan Bayar Sekarang lagi untuk membuka link pembayaran terbaru.';
+
+/** Statuses after which a reserved session must not get or show a payment link. */
+const CLOSED_SESSION_STATUSES = new Set(['cancelled', 'failed', 'expired']);
 
 function createSubscriptionOrderId(providerName: string, userId: string, plan: string, billingCycle: string) {
   const prefix = providerName.toUpperCase();
@@ -61,6 +72,7 @@ export async function runSubscriptionCheckout(
   const methodLabel = mapChannel?.call(provider, input.paymentMethod) ?? input.paymentMethod;
   const callbackUrl = getMayarWebhookUrl();
 
+  const sessionId = randomUUID();
   const reservation = await withTransaction(async (client) => {
     const existing = await prepareSubscriptionCheckout(client, {
       userId,
@@ -68,6 +80,7 @@ export async function runSubscriptionCheckout(
       billingCycle: input.billingCycle,
       amount: input.amount,
       voucherCode: input.voucherCode,
+      supersededBySessionId: sessionId,
     });
     if (existing) {
       if (isCreatingCheckoutSession(existing)) throw new ApiError(409, CHECKOUT_IN_PROGRESS_MESSAGE);
@@ -85,7 +98,6 @@ export async function runSubscriptionCheckout(
       [userId],
     );
     const store = storeResult.rows[0];
-    const sessionId = randomUUID();
     const orderId = createSubscriptionOrderId(input.providerName, userId, input.plan, input.billingCycle);
     await client.query(
       `
@@ -162,18 +174,19 @@ export async function runSubscriptionCheckout(
     throw error;
   }
 
-  // Columns a webhook may already have written (a very fast payment, or a newer checkout that
-  // superseded this one) keep their value: only a row still in 'creating' becomes 'pending'.
+  // Columns a webhook may already have written (a very fast payment) keep their value: only a row
+  // still in 'creating' becomes 'pending'. A row a newer checkout cancelled in the meantime does
+  // not get the link in its payment columns; the link is kept in metadata for reconciliation.
   const row = await withTransaction(async (client) => {
     const result = await client.query(
       `
         update public.subscription_payment_sessions
         set
-          redirect_url = $2,
-          payment_url = $2,
+          redirect_url = case when internal_status in ('cancelled', 'failed', 'expired') then redirect_url else $2 end,
+          payment_url = case when internal_status in ('cancelled', 'failed', 'expired') then payment_url else $2 end,
           provider_reference = coalesce($3, provider_reference),
-          va_number = $4,
-          qr_string = $5,
+          va_number = case when internal_status in ('cancelled', 'failed', 'expired') then va_number else $4 end,
+          qr_string = case when internal_status in ('cancelled', 'failed', 'expired') then qr_string else $5 end,
           payment_method = case when internal_status = 'creating' then coalesce($6, payment_method) else payment_method end,
           provider_status = case when internal_status = 'creating' then $7 else provider_status end,
           transaction_status = case when transaction_status = 'creating' then 'pending' else transaction_status end,
@@ -184,7 +197,8 @@ export async function runSubscriptionCheckout(
           end,
           metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
             'providerTransactionId', $9::text,
-            'providerRaw', $10::jsonb
+            'providerRaw', $10::jsonb,
+            'providerPaymentUrl', $2::text
           ),
           updated_at = now()
         where id = $1
@@ -204,17 +218,54 @@ export async function runSubscriptionCheckout(
       ],
     );
     return result.rows[0] as Record<string, unknown> | undefined;
-  }).catch((error) => {
-    // The link exists at Mayar but is not stored. The row keeps its merchant order id, so a
-    // webhook for it still finds the session.
+  }).catch(async (error) => {
+    // The link exists at Mayar but is not stored. Release the reservation so an immediate retry
+    // is not refused with "sedang dibuat" for the whole lease. The row keeps its merchant order
+    // id, so a webhook for this link still finds and settles it; the link itself is logged by
+    // order id and provider reference for reconciliation. If this write fails too, the creating
+    // lease runs out on its own.
     log('error', 'subscription_checkout.store_payment_failed', {
       sessionId: reservation.sessionId,
       merchantOrderId: reservation.orderId,
+      providerReference: payment.providerReference ?? null,
+      providerTransactionId: payment.providerTransactionId ?? null,
       error: serializeError(error),
     });
+    await withTransaction((client) => client.query(
+      `
+        update public.subscription_payment_sessions
+        set
+          internal_status = 'failed',
+          transaction_status = 'create_failed',
+          provider_reference = coalesce($2, provider_reference),
+          metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
+            'storeFailedAt', now(),
+            'providerPaymentUrl', $3::text,
+            'providerTransactionId', $4::text
+          ),
+          updated_at = now()
+        where id = $1
+          and internal_status = 'creating'
+      `,
+      [reservation.sessionId, payment.providerReference ?? null, payment.paymentUrl ?? null, payment.providerTransactionId ?? null],
+    )).catch((markError) => log('error', 'subscription_checkout.mark_store_failed_failed', {
+      sessionId: reservation.sessionId,
+      merchantOrderId: reservation.orderId,
+      error: serializeError(markError),
+    }));
     throw error;
   });
 
   if (!row) throw new ApiError(500, 'Sesi pembayaran tidak ditemukan setelah link dibuat. Muat ulang halaman Langganan, lalu coba lagi.');
+  if (CLOSED_SESSION_STATUSES.has(String(row.internal_status ?? ''))) {
+    log('warn', 'subscription_checkout.superseded_during_create', {
+      sessionId: reservation.sessionId,
+      merchantOrderId: reservation.orderId,
+      providerReference: payment.providerReference ?? null,
+      internalStatus: row.internal_status,
+      transactionStatus: row.transaction_status,
+    });
+    throw new ApiError(409, CHECKOUT_SUPERSEDED_MESSAGE);
+  }
   return { reused: false, row };
 }

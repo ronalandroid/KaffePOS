@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { PoolClient } from './db';
 import {
+  holdDuplicateCheckoutPayment,
   isCreatingCheckoutSession,
   isSupersededCheckoutSession,
   prepareSubscriptionCheckout,
@@ -68,6 +70,7 @@ class CheckoutDbStub {
         if (ids.includes(String(row.id)) && row.subscription_id == null) {
           row.internal_status = 'cancelled';
           row.transaction_status = 'superseded';
+          row.metadata = { ...(row.metadata as Row), supersededAt: 'now', supersededBySessionId: params[1] ?? null };
         }
       }
       return { rows: [] };
@@ -115,7 +118,20 @@ describe('prepareSubscriptionCheckout', () => {
 
     expect(reused).toBeNull();
     expect(db.sessions.find((row) => row.id === 'old')).toMatchObject({ internal_status: 'cancelled', transaction_status: 'superseded' });
+    expect((db.sessions.find((row) => row.id === 'old')?.metadata as Row).supersededBySessionId).toBeNull();
     expect(db.sessions.find((row) => row.id === 'other-plan')?.internal_status).toBe('pending');
+  });
+
+  it('links a superseded session to the session that replaces it', async () => {
+    const db = new CheckoutDbStub();
+    db.addSession({ id: 'old', amount: 49000, internal_status: 'creating', transaction_status: 'creating' });
+
+    await prepareSubscriptionCheckout(db, { ...base, amount: 44000, voucherCode: 'KOPI10', supersededBySessionId: 'new-session' });
+
+    expect(db.sessions[0]).toMatchObject({ internal_status: 'cancelled', transaction_status: 'superseded' });
+    expect((db.sessions[0].metadata as Row).supersededBySessionId).toBe('new-session');
+    const supersede = db.queries.find((q) => q.includes("'supersededbysessionid'"));
+    expect(supersede).toContain('and subscription_id is null');
   });
 
   it('refuses NGOPIHEMAT while another NGOPIHEMAT session is still open', async () => {
@@ -211,5 +227,84 @@ describe('isSupersededCheckoutSession', () => {
     expect(isSupersededCheckoutSession({ transaction_status: 'expired', metadata: { supersededAt: '2026-12-01T00:00:00Z' } })).toBe(true);
     expect(isSupersededCheckoutSession({ transaction_status: 'expired', metadata: {} })).toBe(false);
     expect(isSupersededCheckoutSession(null)).toBe(false);
+  });
+});
+
+/** Answers the queries holdDuplicateCheckoutPayment sends; `siblings` is what the chain query returns. */
+function holdClient(siblings: Row[], options: { alreadyMarked?: boolean } = {}) {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+      calls.push({ sql: q, params });
+      if (q.startsWith('with recursive chain')) return { rows: siblings };
+      if (q.includes("'manualreview', 'duplicate_checkout_payment'")) {
+        return { rows: options.alreadyMarked ? [] : [{ id: params[0] }] };
+      }
+      return { rows: [] };
+    },
+  };
+  return { client: client as unknown as PoolClient, calls };
+}
+
+describe('holdDuplicateCheckoutPayment', () => {
+  const input = { userId: 'user-1', sessionId: 'sess-old', paymentRef: 'MAYAR-KOPM-old' };
+
+  it('holds a payment for a session whose checkout chain was already credited, and tells the user once', async () => {
+    const { client, calls } = holdClient([
+      { id: 'sess-new', subscription_id: 'sub-1', internal_status: 'paid', transaction_status: 'settlement' },
+    ]);
+
+    const result = await holdDuplicateCheckoutPayment(client, input);
+
+    expect(result).toEqual({ held: true, duplicateOfSessionId: 'sess-new' });
+    expect(calls[0].sql).toContain("'subscription-activation:'");
+    const chain = calls.find((call) => call.sql.startsWith('with recursive chain'));
+    expect(chain?.params).toEqual(['sess-old', 'user-1', 20]);
+    expect(chain?.sql).toContain("s.metadata->>'supersededbysessionid' = cs.id::text");
+    expect(chain?.sql).toContain("cs.metadata->>'supersededbysessionid' = s.id::text");
+    const mark = calls.find((call) => call.sql.includes("'manualreview', 'duplicate_checkout_payment'"));
+    expect(mark?.params).toEqual(['sess-old', 'sess-new']);
+    expect(mark?.sql).toContain('and subscription_id is null');
+    const notification = calls.find((call) => call.sql.startsWith('insert into public.notifications'));
+    expect(notification?.params[2]).toBe('Pembayaran kedua belum ditambahkan');
+    expect(String(notification?.params[3])).toContain('MAYAR-KOPM-old');
+    expect(calls.some((call) => call.sql.includes("'closedbypaidsessionid'"))).toBe(false);
+  });
+
+  it('does not notify again when a webhook retry hits a payment already held', async () => {
+    const { client, calls } = holdClient(
+      [{ id: 'sess-new', subscription_id: 'sub-1', internal_status: 'paid' }],
+      { alreadyMarked: true },
+    );
+
+    const result = await holdDuplicateCheckoutPayment(client, input);
+
+    expect(result.held).toBe(true);
+    expect(calls.some((call) => call.sql.startsWith('insert into public.notifications'))).toBe(false);
+  });
+
+  it('lets the first paid session of a chain through and closes the chain sessions still open', async () => {
+    const { client, calls } = holdClient([
+      { id: 'sess-new', subscription_id: null, internal_status: 'pending', transaction_status: 'pending' },
+      { id: 'sess-older', subscription_id: null, internal_status: 'expired', transaction_status: 'expired' },
+    ]);
+
+    const result = await holdDuplicateCheckoutPayment(client, input);
+
+    expect(result).toEqual({ held: false, duplicateOfSessionId: null });
+    const close = calls.find((call) => call.sql.includes("'closedbypaidsessionid'"));
+    expect(close?.params).toEqual([['sess-new'], 'sess-old']);
+    expect(close?.sql).toContain("transaction_status = 'superseded'");
+    expect(calls.some((call) => call.sql.startsWith('insert into public.notifications'))).toBe(false);
+  });
+
+  it('does nothing extra for a session that was never part of a chain', async () => {
+    const { client, calls } = holdClient([]);
+
+    const result = await holdDuplicateCheckoutPayment(client, input);
+
+    expect(result.held).toBe(false);
+    expect(calls.map((call) => call.sql.slice(0, 30))).toHaveLength(2);
   });
 });

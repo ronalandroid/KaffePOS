@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 const tx = vi.hoisted(() => ({ query: vi.fn() }));
 const createPayment = vi.hoisted(() => vi.fn());
+const checkTransactionStatus = vi.hoisted(() => vi.fn());
 const txState = vi.hoisted(() => ({ open: 0, count: 0 }));
 
 vi.mock('../core', async () => {
@@ -28,15 +29,16 @@ vi.mock('../core', async () => {
     ensureProfile: vi.fn(async () => ({ display_name: 'Owner', email: 'owner@kaffepos.test' })),
     syncProfileSubscriptionState: vi.fn(async () => null),
     getMayarWebhookUrl: vi.fn(() => 'https://api.example.test/webhooks/mayar'),
+    activatePaidSubscription: vi.fn(async () => null),
   };
 });
 
 vi.mock('../payments/payment-provider.factory', () => ({
   getActivePaymentProviderName: () => 'mayar',
-  createPaymentProvider: () => ({ createPayment }),
+  createPaymentProvider: () => ({ createPayment, checkTransactionStatus }),
 }));
 
-import { prepareSubscriptionCheckout } from '../core';
+import { activatePaidSubscription, pool, prepareSubscriptionCheckout } from '../core';
 import { getPermissionsForRole } from '../lib/accessControl';
 import paymentRouter from './payment';
 
@@ -133,7 +135,7 @@ describe('POST /api/payments/start', () => {
       openTransactionsDuringCall = txState.open;
       return { paymentUrl: 'https://mayar.test/pay/2', providerReference: 'ref-2', vaNumber: null, qrString: null, paymentMethod: 'qris', providerStatus: 'PENDING', raw: {} };
     });
-    tx.query.mockImplementation(async (sql: string, params: unknown[]) => (sql.includes('redirect_url = $2')
+    tx.query.mockImplementation(async (sql: string, params: unknown[]) => (sql.includes('then redirect_url else $2')
       ? { rows: [{ id: params[0], provider: 'mayar', merchant_order_id: 'MAYAR-KOPM-2', payment_url: params[1], internal_status: 'pending' }] }
       : { rows: [] }));
 
@@ -148,9 +150,48 @@ describe('POST /api/payments/start', () => {
     const reservedId = (reserve?.[1] as unknown[])[0];
     const reservedOrderId = (reserve?.[1] as unknown[])[6];
     expect(createPayment.mock.calls[0][0]).toMatchObject({ merchantOrderId: reservedOrderId, amount: 49000 });
-    const [store] = sqlCalls('redirect_url = $2');
+    const [store] = sqlCalls('then redirect_url else $2');
     expect((store?.[1] as unknown[]).slice(0, 2)).toEqual([reservedId, 'https://mayar.test/pay/2']);
     expect(body.data).toMatchObject({ paymentId: reservedId, paymentUrl: 'https://mayar.test/pay/2', status: 'pending' });
+    expect(vi.mocked(prepareSubscriptionCheckout).mock.calls[0][1]).toMatchObject({ supersededBySessionId: reservedId });
+  });
+
+  it('answers 409 and keeps the link off the row when a newer checkout superseded it during the Mayar call', async () => {
+    vi.mocked(prepareSubscriptionCheckout).mockResolvedValueOnce(null);
+    createPayment.mockResolvedValueOnce({ paymentUrl: 'https://mayar.test/pay/old', providerReference: 'ref-old', vaNumber: null, qrString: null, paymentMethod: 'qris', providerStatus: 'PENDING', raw: {} });
+    tx.query.mockImplementation(async (sql: string, params: unknown[]) => (sql.includes('then redirect_url else $2')
+      ? { rows: [{ id: params[0], provider: 'mayar', merchant_order_id: 'MAYAR-KOPM-old', payment_url: null, internal_status: 'cancelled', transaction_status: 'superseded' }] }
+      : { rows: [] }));
+
+    const res = await start('qris');
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.message).toContain('sudah diganti oleh permintaan yang lebih baru');
+    expect(JSON.stringify(body)).not.toContain('https://mayar.test/pay/old');
+    const [store] = sqlCalls('then redirect_url else $2');
+    expect(String(store?.[0])).toContain("payment_url = case when internal_status in ('cancelled', 'failed', 'expired') then payment_url else $2 end");
+    expect(String(store?.[0])).toContain("'providerPaymentUrl', $2::text");
+  });
+
+  it('releases the reservation when storing the link fails, so an immediate retry is not blocked', async () => {
+    vi.mocked(prepareSubscriptionCheckout).mockResolvedValueOnce(null);
+    createPayment.mockResolvedValueOnce({ paymentUrl: 'https://mayar.test/pay/3', providerReference: 'ref-3', providerTransactionId: 'trx-3', vaNumber: null, qrString: null, paymentMethod: 'qris', providerStatus: 'PENDING', raw: {} });
+    tx.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('then redirect_url else $2')) throw new Error('connection reset');
+      return { rows: [] };
+    });
+
+    const res = await start('qris');
+
+    expect(res.status).toBe(500);
+    const [reserve] = sqlCalls('insert into public.subscription_payment_sessions');
+    const reservedId = (reserve?.[1] as unknown[])[0];
+    const [failed] = sqlCalls("'storeFailedAt', now()");
+    expect(String(failed?.[0])).toContain("internal_status = 'failed'");
+    expect(String(failed?.[0])).toContain("transaction_status = 'create_failed'");
+    expect(String(failed?.[0])).toContain("and internal_status = 'creating'");
+    expect(failed?.[1]).toEqual([reservedId, 'ref-3', 'https://mayar.test/pay/3', 'trx-3']);
   });
 
   it('marks the reserved session failed when Mayar refuses, so the next attempt is not blocked', async () => {
@@ -168,5 +209,31 @@ describe('POST /api/payments/start', () => {
     const [failed] = sqlCalls("transaction_status = 'create_failed'");
     expect(failed?.[1]).toEqual([(reserve?.[1] as unknown[])[0]]);
     expect(String(failed?.[0])).toContain("and internal_status = 'creating'");
+  });
+});
+
+describe('POST /api/payments/:paymentId/check', () => {
+  const paymentId = '22222222-2222-4222-8222-222222222222';
+
+  it('holds a paid superseded session for review when its checkout chain was already credited', async () => {
+    vi.mocked(pool.query).mockResolvedValueOnce({
+      rows: [{ id: paymentId, user_id: '11111111-1111-4111-8111-111111111111', provider: 'mayar', merchant_order_id: 'MAYAR-KOPM-old', amount: 49000, plan: 'kopi_susu', billing_cycle: 'monthly' }],
+    } as never);
+    checkTransactionStatus.mockResolvedValueOnce({
+      merchantOrderId: 'MAYAR-KOPM-old', providerReference: 'ref-old', amount: 49000, rawStatus: 'paid', internalStatus: 'paid', paymentMethod: 'qris', paidAt: '2026-12-11T01:00:00.000Z', raw: {},
+    });
+    vi.mocked(activatePaidSubscription).mockClear();
+    tx.query.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes('with recursive chain')) return { rows: [{ id: 'sess-new', subscription_id: 'sub-1', internal_status: 'paid' }] };
+      if (sql.includes("'manualReview', 'duplicate_checkout_payment'")) return { rows: [{ id: params[0] }] };
+      return { rows: [] };
+    });
+
+    const res = await fetch(`${baseUrl}/api/payments/${paymentId}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({ status: 'paid', manualReview: true });
+    expect(activatePaidSubscription).not.toHaveBeenCalled();
   });
 });
