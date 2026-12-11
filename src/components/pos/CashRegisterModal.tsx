@@ -5,7 +5,7 @@
  
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // src/components/pos/CashRegisterModal.tsx
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { X, Wallet } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import type { CashRegister } from '@/types';
@@ -26,6 +26,8 @@ export default function CashRegisterModal({ onClose, cashierName, toast, existin
   const { saveCashRegister, updateCashRegister, cashRegister } = useStore();
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
+  const amountId = useId();
+  const noteId = useId();
 
   useEffect(() => {
     if (!existingEntry) return;
@@ -89,8 +91,9 @@ export default function CashRegisterModal({ onClose, cashierName, toast, existin
         )}
 
         <div className="mb-4">
-          <label className="text-xs font-bold text-slate-500 mb-2 block">Jumlah Saldo Awal</label>
+          <label htmlFor={amountId} className="text-xs font-bold text-slate-500 mb-2 block">Jumlah Saldo Awal</label>
           <input
+            id={amountId}
             type="number"
             value={amount}
             onChange={e => setAmount(e.target.value)}
@@ -112,8 +115,9 @@ export default function CashRegisterModal({ onClose, cashierName, toast, existin
         </div>
 
         <div className="mb-5">
-          <label className="text-xs font-bold text-slate-500 mb-1 block">Catatan (opsional)</label>
+          <label htmlFor={noteId} className="text-xs font-bold text-slate-500 mb-1 block">Catatan (opsional)</label>
           <input
+            id={noteId}
             value={note}
             onChange={e => setNote(e.target.value)}
             placeholder="cth: modal buka toko pagi"

@@ -23,6 +23,21 @@ import { normalizeUserFacingError } from '@/lib/errorMessages';
 import { clearVerificationFlowToken } from '@/lib/verificationFlow';
 import { LOGO_ICON, brandHighlights } from './authContent';
 import { AuthPreviewStage, AuthMobilePreviewStrip } from './AuthPreviewPanels';
+function getAuthTitle(mode: AuthMode): string {
+  if (mode === 'login') return 'Masuk';
+  if (mode === 'register') return 'Buat Akun Gratis';
+  if (mode === 'forgot') return 'Lupa Password';
+  return 'Update Password';
+}
+
+function getAuthDescription(mode: AuthMode, invalidResetLink: boolean, resetEmail: string | null | undefined): string {
+  if (mode === 'login') return 'Lanjutkan operasional kafe Anda dengan akses backoffice yang mudah dan aman.';
+  if (mode === 'register') return 'Coba semua fitur Signature gratis selama 14 hari, tanpa kartu kredit.';
+  if (mode === 'forgot') return 'Tautan reset sandi akan segera dikirim ke alamat email terdaftar Anda.';
+  if (invalidResetLink) return 'Tautan reset sudah tidak bisa dipakai. Minta tautan baru untuk melanjutkan dengan aman.';
+  return `Atur password baru untuk ${resetEmail}.`;
+}
+
 export default function AuthPage() {
   const { signIn, signUp, resetPassword, updatePassword, resendVerification, verifyEmailCode, isAuthenticated } = useAuth();
   const location = useLocation();
@@ -369,23 +384,8 @@ export default function AuthPage() {
   const duplicateRegistrationErr = err.includes('sudah terdaftar');
   const isInvalid = mode === 'register' && Object.keys(formErrors).length > 0;
 
-  const authTitle = mode === 'login'
-    ? 'Masuk'
-    : mode === 'register'
-      ? 'Buat Akun Gratis'
-      : mode === 'forgot'
-        ? 'Lupa Password'
-        : 'Update Password';
-
-  const authDescription = mode === 'login'
-    ? 'Lanjutkan operasional kafe Anda dengan akses backoffice yang mudah dan aman.'
-    : mode === 'register'
-      ? 'Coba semua fitur Signature gratis selama 14 hari, tanpa kartu kredit.'
-      : mode === 'forgot'
-        ? 'Tautan reset sandi akan segera dikirim ke alamat email terdaftar Anda.'
-        : invalidResetLink
-          ? 'Tautan reset sudah tidak bisa dipakai. Minta tautan baru untuk melanjutkan dengan aman.'
-          : `Atur password baru untuk ${resetParams.email}.`;
+  const authTitle = getAuthTitle(mode);
+  const authDescription = getAuthDescription(mode, invalidResetLink, resetParams.email);
 
   return (
     <div data-testid="reference-auth-shell" className="kaffe-app-bg min-h-[100dvh] text-slate-700 selection:bg-[#FF6A00]/20 font-sans relative">
@@ -660,7 +660,7 @@ export default function AuthPage() {
                           onChange={(e) => setUname(e.target.value)}
                           aria-invalid={!!formErrors.uname}
                           aria-describedby={formErrors.uname ? 'auth-uname-error' : undefined}
-                          className={`w-full h-14 rounded-2xl bg-slate-50/50 border pl-12 pr-4 text-[16px] font-bold text-slate-900 placeholder-slate-300 outline-none transition-all focus:bg-white focus:ring-4 focus:ring-[#FF6A00]/40 ${
+                          className={`w-full h-14 rounded-2xl bg-slate-50/50 border pl-12 pr-4 text-[16px] font-bold text-slate-900 placeholder-slate-300 outline-none transition-[background-color,border-color,box-shadow] focus:bg-white focus:ring-4 focus:ring-[#FF6A00]/40 ${
                             formErrors.uname ? 'border-red-700' : 'border-slate-100 focus:border-[#FF6A00]/20'
                           }`}
                           placeholder="Kopi Senja"
@@ -686,7 +686,7 @@ export default function AuthPage() {
                           onChange={(e) => setEmail(e.target.value)}
                           aria-invalid={!!formErrors.email}
                           aria-describedby={formErrors.email ? 'auth-email-error' : undefined}
-                          className={`w-full h-14 rounded-2xl bg-slate-50/50 border px-5 text-[16px] font-bold text-slate-900 placeholder-slate-300 outline-none transition-all focus:bg-white focus:ring-4 focus:ring-[#FF6A00]/40 ${
+                          className={`w-full h-14 rounded-2xl bg-slate-50/50 border px-5 text-[16px] font-bold text-slate-900 placeholder-slate-300 outline-none transition-[background-color,border-color,box-shadow] focus:bg-white focus:ring-4 focus:ring-[#FF6A00]/40 ${
                             formErrors.email ? 'border-red-700' : 'border-slate-100 focus:border-[#FF6A00]/20'
                           }`}
                           placeholder="toko@email.com"

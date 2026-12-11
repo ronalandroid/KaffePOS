@@ -8,7 +8,7 @@ export function ProgressBar({ value }: { value: number }) {
   return (
     <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
       <div
-        className="h-full rounded-full bg-[#FF6A00] transition-all duration-700 ease-out"
+        className="h-full rounded-full bg-[#FF6A00] transition-[width] motion-reduce:transition-none duration-700 ease-out"
         style={{ width: `${Math.max(0, Math.min(value, 100))}%` }}
       />
     </div>
@@ -36,7 +36,7 @@ export function PassportStampGrid({ passport, settings }: { passport: LoyaltyPas
         return (
           <div
             key={index}
-            className={`flex aspect-square items-center justify-center rounded-2xl border transition-all duration-300 ${
+            className={`flex aspect-square items-center justify-center rounded-2xl border transition-[color,background-color,border-color,box-shadow] duration-300 ${
               filled
                 ? 'border-orange-100 bg-orange-50 text-[#FF6A00] shadow-sm'
                 : 'border-slate-100 bg-white text-slate-200'
@@ -57,7 +57,7 @@ export function StampCard({ passport, settings }: { passport: LoyaltyPassport; s
   const tierProgress = getTierProgress(passport);
   return (
     <section
-      className="kaffe-panel rounded-2xl p-5 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[var(--brand-panel-shadow-hover)] md:p-6"
+      className="kaffe-panel rounded-2xl p-5 transition-[transform,box-shadow] motion-reduce:transition-none duration-300 hover:-translate-y-0.5 hover:shadow-[var(--brand-panel-shadow-hover)] md:p-6"
       title="Kopi Passport menampilkan stamp, poin, tier, dan progress reward pelanggan."
     >
       <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -121,7 +121,7 @@ export function RewardCard({ reward, passport }: { reward: LoyaltyReward; passpo
   const redeemable = canRedeemReward(passport, reward);
   return (
     <div
-      className={`rounded-2xl border p-4 transition-all duration-300 hover:-translate-y-0.5 ${
+      className={`rounded-2xl border p-4 transition-transform motion-reduce:transition-none duration-300 hover:-translate-y-0.5 ${
         reward.is_active ? 'border-slate-100 bg-white shadow-sm' : 'border-slate-100 bg-slate-50 opacity-70'
       }`}
       title={redeemable ? 'Reward ini sudah bisa ditukar pelanggan.' : 'Pelanggan belum memenuhi syarat reward ini.'}
@@ -191,7 +191,7 @@ export function EmptyState({ onFocus }: { onFocus: () => void }) {
         <button
           type="button"
           onClick={onFocus}
-          className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-4 text-xs font-black uppercase tracking-wider text-white shadow-[0_12px_26px_rgba(255,106,0,0.18)] transition-all active:scale-95 hover:-translate-y-0.5"
+          className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-4 text-xs font-black uppercase tracking-wider text-white shadow-[0_12px_26px_rgba(255,106,0,0.18)] transition-transform motion-reduce:transition-none active:scale-95 hover:-translate-y-0.5"
         >
           Tambah Pelanggan
           <Plus size={16} />

@@ -268,12 +268,13 @@ export default function AppShell() {
 
         if (!activeStore) {
           if (!decision.needsOwnerStoreCreation) {
+            if (!isMounted.current) return;
             setMessage('Akun kasir belum terhubung ke outlet.');
             showToast('Akun kasir belum terhubung ke outlet. Minta Owner/Admin menyiapkan akses kasir.', 'warning');
-            if (isMounted.current) setReady(true);
+            setReady(true);
             return;
           }
-          setMessage('Membuat toko baru...');
+          if (isMounted.current) setMessage('Membuat toko baru...');
           activeStore = await createStore({
             store_name: `Kedai ${profile?.username || user?.email?.split('@')[0] || 'Kopi'}`,
           });

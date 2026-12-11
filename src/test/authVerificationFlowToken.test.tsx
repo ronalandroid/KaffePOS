@@ -29,7 +29,7 @@ function Probe() {
     <div>
       <button type="button" onClick={() => void auth.signUp('Pemilik@Kedai.id', 'PasswordKuat1', 'kedai_pemilik')}>daftar</button>
       <button type="button" onClick={() => void auth.resendVerification('pemilik@kedai.id', 'login')}>kirim ulang</button>
-      <button type="button" onClick={() => void auth.verifyEmailCode('pemilik@kedai.id', '123456', 'register').then((r) => { lastResult = r; })}>
+      <button type="button" onClick={async () => { lastResult = await auth.verifyEmailCode('pemilik@kedai.id', '123456', 'register'); }}>
         verifikasi
       </button>
     </div>

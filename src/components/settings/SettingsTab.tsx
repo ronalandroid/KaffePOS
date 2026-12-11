@@ -110,9 +110,11 @@ export default function SettingsTab({ toast, isPro, profile, subscriptionAccess 
     setKasirName(profile?.display_name || profile?.username || '');
     if (!profile?.id) return;
 
+    let cancelled = false;
     const loadUnread = async () => {
       try {
         const response = await getNotifications(1);
+        if (cancelled) return;
         setUnreadNotifs(response.unreadCount || 0);
       } catch { /* ignore */ }
     };
@@ -122,7 +124,10 @@ export default function SettingsTab({ toast, isPro, profile, subscriptionAccess 
       loadUnread().catch(() => {});
     }, 30_000);
 
-    return () => clearInterval(poll);
+    return () => {
+      cancelled = true;
+      clearInterval(poll);
+    };
   }, [profile]);
 
   const doSave = async (data: ReceiptSettings) => {
@@ -291,7 +296,7 @@ export default function SettingsTab({ toast, isPro, profile, subscriptionAccess 
             {saving&&<div className="w-5 h-5 border-2 border-[#FF6A00] border-t-transparent rounded-full animate-spin"/>}
             {saved&&!saving&&<div className="flex items-center gap-1.5 text-emerald-500 text-[10px] font-black uppercase tracking-widest"><CheckCircle2 size={16}/>Tersimpan</div>}
             <button type="button" onClick={handleSaveNow} disabled={saving}
-              className="flex items-center gap-2 px-5 py-2.5 bg-[#FF6A00] text-white rounded-2xl text-[12px] font-black active:scale-95 disabled:opacity-50 shadow-premium transition-all">
+              className="flex items-center gap-2 px-5 py-2.5 bg-[#FF6A00] text-white rounded-2xl text-[12px] font-black active:scale-95 disabled:opacity-50 shadow-premium transition-[transform,opacity] motion-reduce:transition-none">
               <Save size={16}/>{saving?'Memproses...':'Simpan'}
             </button>
           </div>
@@ -315,7 +320,7 @@ export default function SettingsTab({ toast, isPro, profile, subscriptionAccess 
                   }
                   setSection(n.id);
                 }}
-                className={`shrink-0 pb-3 text-[12px] font-black uppercase tracking-widest transition-all relative ${
+                className={`shrink-0 pb-3 text-[12px] font-black uppercase tracking-widest transition-colors relative ${
                   section === n.id
                     ? 'text-[#FF6A00]'
                     : 'text-slate-400 hover:text-slate-600'
@@ -335,10 +340,10 @@ export default function SettingsTab({ toast, isPro, profile, subscriptionAccess 
       {/* NOTIFIKASI SECTION (SAAS STYLE) */}
       <div className="px-3 pt-3 lg:max-w-3xl lg:mx-auto lg:w-full">
         <button type="button" onClick={() => setNotifsOpen(true)}
-          className="w-full bg-white rounded-2xl border border-slate-100 p-4 flex items-center justify-between active:scale-[0.98] transition-all overflow-hidden relative group">
+          className="w-full bg-white rounded-2xl border border-slate-100 p-4 flex items-center justify-between active:scale-[0.98] transition-transform motion-reduce:transition-none overflow-hidden relative group">
 
           {/* Decorative background circle */}
-          <div className="absolute -right-4 -top-4 w-24 h-24 bg-orange-50 rounded-full group-hover:scale-125 transition-transform duration-500 opacity-50" />
+          <div className="absolute -right-4 -top-4 w-24 h-24 bg-orange-50 rounded-full group-hover:scale-125 transition-transform duration-500 motion-reduce:transition-none opacity-50" />
 
           <div className="flex items-center gap-4 relative z-10">
             <div className="w-12 h-12 bg-orange-100 rounded-2xl flex items-center justify-center">

@@ -5,9 +5,10 @@
 //  • Form — product has modifiers (e.g. Extra Shot, Oat Milk): pick one variant (size)
 //    plus any number of priced modifiers, see the live total, then confirm.
 // The store's addToCart(item, variant, modifiers) applies the chosen options + price.
-import { useEffect, useRef, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { X, Check, Plus } from 'lucide-react';
 import type { MenuItem, Variant, Modifier } from '@/types';
+import { useModalBehavior } from '@/hooks/useModalBehavior';
 import { fRp } from './posHelpers';
 
 type Props = {
@@ -23,14 +24,17 @@ export default function PosVariantPicker({ item, onConfirm, onClose }: Props) {
 
   const [variant, setVariant] = useState<Variant | null>(variants[0] ?? null);
   const [selectedMods, setSelectedMods] = useState<string[]>([]);
-  const panelRef = useRef<HTMLDivElement>(null);
+  // Shared modal behaviour: Escape to close, focus trap, scroll lock, focus restore.
+  // Initial focus stays on the first option (below) instead of the close button.
+  const { panelRef, onBackdropClick, dialogProps } = useModalBehavior<HTMLDivElement>({
+    open: true,
+    onClose,
+    initialFocus: false,
+  });
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
     panelRef.current?.querySelector<HTMLButtonElement>('button[data-option]')?.focus();
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [panelRef]);
 
   const chosenMods = useMemo(
     () => modifiers.filter(m => selectedMods.includes(m.name)),
@@ -44,12 +48,11 @@ export default function PosVariantPicker({ item, onConfirm, onClose }: Props) {
   return (
     <div
       className="kaffe-modal-overlay fixed inset-0 z-[95] flex items-end justify-center bg-stone-900/60 backdrop-blur-sm md:items-center"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={onBackdropClick}
     >
       <div
         ref={panelRef}
-        role="dialog"
-        aria-modal="true"
+        {...dialogProps}
         aria-labelledby="pos-options-title"
         className="kaffe-panel kaffe-modal-panel flex w-full max-w-[500px] flex-col overflow-hidden rounded-t-[28px] shadow-2xl animate-in slide-in-from-bottom-20 duration-300 md:rounded-[28px]"
       >
@@ -79,7 +82,7 @@ export default function PosVariantPicker({ item, onConfirm, onClose }: Props) {
                       data-option
                       onClick={() => (isFormMode ? setVariant(v) : onConfirm(v, undefined))}
                       aria-pressed={isFormMode ? active : undefined}
-                      className={`flex w-full items-center justify-between gap-3 rounded-2xl border-2 p-4 text-left transition-all active:scale-[0.98] ${active ? 'border-[#FF6A00] bg-orange-50' : 'border-stone-100 bg-white hover:border-orange-300 hover:bg-orange-50/50'}`}
+                      className={`flex w-full items-center justify-between gap-3 rounded-2xl border-2 p-4 text-left transition-[background-color,border-color,transform] motion-reduce:transition-none active:scale-[0.98] ${active ? 'border-[#FF6A00] bg-orange-50' : 'border-stone-100 bg-white hover:border-orange-300 hover:bg-orange-50/50'}`}
                     >
                       <span className="font-black text-base text-stone-800 tracking-tight">{v.name}</span>
                       <span className="flex items-center gap-2">
@@ -107,7 +110,7 @@ export default function PosVariantPicker({ item, onConfirm, onClose }: Props) {
                       data-option
                       onClick={() => toggleMod(m.name)}
                       aria-pressed={active}
-                      className={`flex w-full items-center justify-between gap-3 rounded-2xl border-2 p-4 text-left transition-all active:scale-[0.98] ${active ? 'border-[#FF6A00] bg-orange-50' : 'border-stone-100 bg-white hover:border-orange-300 hover:bg-orange-50/50'}`}
+                      className={`flex w-full items-center justify-between gap-3 rounded-2xl border-2 p-4 text-left transition-[background-color,border-color,transform] motion-reduce:transition-none active:scale-[0.98] ${active ? 'border-[#FF6A00] bg-orange-50' : 'border-stone-100 bg-white hover:border-orange-300 hover:bg-orange-50/50'}`}
                     >
                       <span className="flex items-center gap-3">
                         <span className={`flex size-6 items-center justify-center rounded-lg border-2 transition-colors ${active ? 'border-[#FF6A00] bg-[#FF6A00] text-white' : 'border-stone-200 bg-white text-transparent'}`}>
@@ -130,7 +133,7 @@ export default function PosVariantPicker({ item, onConfirm, onClose }: Props) {
             <button
               type="button"
               onClick={() => onConfirm(variant ?? undefined, chosenMods.length ? chosenMods : undefined)}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#FF6A00] to-[#FF8A1C] py-4 font-black uppercase tracking-widest text-white shadow-[0_8px_24px_rgba(255,106,0,0.35)] transition-all active:scale-[0.98]"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#FF6A00] to-[#FF8A1C] py-4 font-black uppercase tracking-widest text-white shadow-[0_8px_24px_rgba(255,106,0,0.35)] transition-transform motion-reduce:transition-none active:scale-[0.98]"
             >
               <Plus size={20} aria-hidden="true" />
               <span>Tambah • {fRp(total)}</span>

@@ -5,7 +5,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // src/components/menu/MenuTab.tsx
-import { memo, useState, useMemo, useRef } from 'react';
+import { memo, useState, useMemo, useRef, useId } from 'react';
 import { Plus, Edit, Trash2, X, ChevronDown, Image, Search, ShoppingBag } from 'lucide-react';
 import ProductPlaceholder from '@/components/ui/ProductPlaceholder';
 import { useStore } from '@/hooks/useStore';
@@ -15,12 +15,44 @@ import Switch from '@/components/ui/Switch';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { usePagination } from '@/hooks/usePagination';
-import type { MenuItem } from '@/types';
+import type { InventoryItem, MenuItem } from '@/types';
 
 const fRp = (n: number) => new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',minimumFractionDigits:0}).format(n||0);
 const EMPTY: Partial<MenuItem> = { name:'', price:0, category:'Coffee', image_url:'', description:'', recipe:[], variants:[], modifiers:[], is_available:true };
 const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const PAGE_SIZE = 24;
+const EMPTY_OPTION_ROWS: OptionRow[] = [];
+
+type StockStatus = 'low' | 'ok' | null;
+
+function computeStockStatus(item: MenuItem, inventory: InventoryItem[]): StockStatus {
+  if (!item.recipe?.length) return null;
+  return item.recipe.some(r => { const m = inventory.find(i => i.id === r.matId); return !m || m.stock < r.qty; }) ? 'low' : 'ok';
+}
+
+function computeProductStatus(item: MenuItem, inventory: InventoryItem[]) {
+  const stockStatus = computeStockStatus(item, inventory);
+  if (!item.is_available) {
+    return { label: 'Habis', className: 'bg-rose-50 text-rose-700 border-rose-100' };
+  }
+  if (stockStatus === 'low') {
+    return { label: 'Menipis', className: 'bg-amber-50 text-amber-700 border-amber-100' };
+  }
+  return { label: 'Aman', className: 'bg-emerald-50 text-emerald-700 border-emerald-100' };
+}
+
+/** Returns the warning to show, or null when the form can be saved. */
+function getMenuFormWarning(form: Partial<MenuItem>): string | null {
+  if (!form.name) return 'Nama menu wajib diisi';
+  if (!form.price || form.price <= 0) return 'Harga harus lebih dari 0';
+  const incompleteRecipe = (form.recipe || []).some((line) => !line.matId || !line.qty || line.qty <= 0);
+  if (incompleteRecipe) return 'Lengkapi bahan resep atau hapus baris yang kosong.';
+  return null;
+}
+
+function cloneMenuForm(item: MenuItem): Partial<MenuItem> {
+  return { ...item, recipe: item.recipe ? [...item.recipe] : [], variants: item.variants ? [...item.variants] : [], modifiers: item.modifiers ? [...item.modifiers] : [] };
+}
 
 const LoadingSkeleton = memo(function LoadingSkeleton() {
   return <div className="grid grid-cols-1 sm:grid-cols-2 lg:hidden gap-3">{Array.from({ length: 6 }).map((_, i) => <div key={i} className="h-32 rounded-[24px] bg-slate-100 animate-pulse" />)}</div>;
@@ -75,7 +107,7 @@ const OptionRowsEditor = memo(function OptionRowsEditor({ title, subtitle, addLa
                 />
               </div>
               <button type="button" onClick={() => onRemove(idx)} aria-label="Hapus opsi"
-                className="w-9 h-9 flex items-center justify-center text-red-400 bg-red-50 rounded-xl active:scale-90 transition-all">
+                className="w-9 h-9 flex items-center justify-center text-red-400 bg-red-50 rounded-xl active:scale-90 transition-transform motion-reduce:transition-none">
                 <X size={16}/>
               </button>
             </div>
@@ -120,7 +152,7 @@ export default function MenuTab({ toast }:any) {
     });
     setShowModal(true);
   };
-  const openEdit = (item: MenuItem) => { setForm({ ...item, recipe: item.recipe ? [...item.recipe] : [], variants: item.variants ? [...item.variants] : [], modifiers: item.modifiers ? [...item.modifiers] : [] }); setShowModal(true); };
+  const openEdit = (item: MenuItem) => { setForm(cloneMenuForm(item)); setShowModal(true); };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
@@ -134,13 +166,8 @@ export default function MenuTab({ toast }:any) {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name) { toast.showToast('Nama menu wajib diisi','warning'); return; }
-    if (!form.price || form.price <= 0) { toast.showToast('Harga harus lebih dari 0','warning'); return; }
-    const incompleteRecipe = (form.recipe || []).some((line) => !line.matId || !line.qty || line.qty <= 0);
-    if (incompleteRecipe) {
-      toast.showToast('Lengkapi bahan resep atau hapus baris yang kosong.', 'warning');
-      return;
-    }
+    const warning = getMenuFormWarning(form);
+    if (warning) { toast.showToast(warning, 'warning'); return; }
     // Drop blank variant/modifier rows so the backend (name required) doesn't 400.
     const cleanVariants = (form.variants || []).map(v => ({ ...v, name: v.name.trim() })).filter(v => v.name);
     const cleanModifiers = (form.modifiers || []).map(m => ({ ...m, name: m.name.trim() })).filter(m => m.name);
@@ -178,21 +205,12 @@ export default function MenuTab({ toast }:any) {
     setForm(f => { const m = [...(f.modifiers||[])]; m[idx] = { ...m[idx], [key]: key==='price'?parseInt(val)||0:val }; return { ...f, modifiers: m }; });
   const removeModifier = (idx: number) => setForm(f => ({ ...f, modifiers: (f.modifiers||[]).filter((_,i) => i!==idx) }));
 
-  const getStockStatus = (item: MenuItem) => {
-    if (!item.recipe?.length) return null;
-    return item.recipe.some(r => { const m = inventory.find(i => i.id === r.matId); return !m || m.stock < r.qty; }) ? 'low' : 'ok';
-  };
-
-  const getProductStatus = (item: MenuItem) => {
-    const stockStatus = getStockStatus(item);
-    if (!item.is_available) {
-      return { label: 'Habis', className: 'bg-rose-50 text-rose-700 border-rose-100' };
-    }
-    if (stockStatus === 'low') {
-      return { label: 'Menipis', className: 'bg-amber-50 text-amber-700 border-amber-100' };
-    }
-    return { label: 'Aman', className: 'bg-emerald-50 text-emerald-700 border-emerald-100' };
-  };
+  const getStockStatus = (item: MenuItem) => computeStockStatus(item, inventory);
+  const getProductStatus = (item: MenuItem) => computeProductStatus(item, inventory);
+  const nameId = useId();
+  const priceId = useId();
+  const categoryId = useId();
+  const descriptionId = useId();
 
   return (
     <div className="kaffe-app-bg kaffe-responsive-surface flex-1 flex flex-col overflow-hidden">
@@ -390,33 +408,36 @@ export default function MenuTab({ toast }:any) {
               {/* NAMA & HARGA */}
               <div className="space-y-3">
                 <div className="space-y-1.5">
-                  <label className="text-[13px] font-bold text-slate-700 pl-0.5">NAMA MENU *</label>
+                  <label htmlFor={nameId} className="text-[13px] font-bold text-slate-700 pl-0.5">NAMA MENU *</label>
                   <input
+                    id={nameId}
                     value={form.name||''}
                     onChange={e=>setForm(f=>({...f,name:e.target.value}))}
                     placeholder="Contoh: Kopi Susu Aren"
-                    className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all"
+                    className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-[13px] font-bold text-slate-700 pl-0.5">HARGA (Rp) *</label>
+                    <label htmlFor={priceId} className="text-[13px] font-bold text-slate-700 pl-0.5">HARGA (Rp) *</label>
                     <input
+                      id={priceId}
                       type="number"
                       inputMode="numeric"
                       value={form.price||''}
                       onChange={e=>setForm(f=>({...f,price:parseInt(e.target.value)||0}))}
                       placeholder="25000"
-                      className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all"
+                      className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-[13px] font-bold text-slate-700 pl-0.5">KATEGORI</label>
+                    <label htmlFor={categoryId} className="text-[13px] font-bold text-slate-700 pl-0.5">KATEGORI</label>
                     <div className="relative">
                       <select
+                        id={categoryId}
                         value={form.category||'Coffee'}
                         onChange={e=>setForm(f=>({...f,category:e.target.value}))}
-                        className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all appearance-none"
+                        className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow] appearance-none"
                       >
                         {['Coffee','Non-Coffee','Food','Snack','Other'].map(c=><option key={c} value={c}>{c}</option>)}
                       </select>
@@ -428,13 +449,14 @@ export default function MenuTab({ toast }:any) {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <label className="text-[13px] font-bold text-slate-700 pl-0.5">DESKRIPSI (OPSIONAL)</label>
+                <label htmlFor={descriptionId} className="text-[13px] font-bold text-slate-700 pl-0.5">DESKRIPSI (OPSIONAL)</label>
                 <textarea
+                  id={descriptionId}
                   value={form.description||''}
                   onChange={e=>setForm(f=>({...f,description:e.target.value}))}
                   rows={2}
                   placeholder="Kopi susu dengan gula aren asli..."
-                  className="w-full border border-slate-200 rounded-2xl px-4 py-3 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all resize-none"
+                  className="w-full border border-slate-200 rounded-2xl px-4 py-3 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow] resize-none"
                 />
               </div>
 
@@ -470,6 +492,7 @@ export default function MenuTab({ toast }:any) {
                           <select
                             value={r.matId}
                             onChange={e=>updateRecipeLine(idx,'matId',e.target.value)}
+                            aria-label="Bahan resep"
                             className="w-full h-11 border border-slate-100 rounded-xl px-3 text-xs focus:outline-none focus:border-orange-400 bg-slate-50 appearance-none font-bold text-slate-700"
                           >
                             <option value="">-- Pilih Bahan --</option>
@@ -487,6 +510,7 @@ export default function MenuTab({ toast }:any) {
                             onChange={e=>updateRecipeLine(idx,'qty',e.target.value)}
                             placeholder="0.0"
                             step="0.1"
+                            aria-label="Jumlah bahan"
                             className="w-full h-11 border border-slate-100 rounded-xl px-3 text-xs focus:outline-none focus:border-orange-400 text-center font-black bg-slate-50"
                           />
                         </div>
@@ -496,7 +520,8 @@ export default function MenuTab({ toast }:any) {
                         <button
                           type="button"
                           onClick={()=>removeRecipeLine(idx)}
-                          className="w-9 h-9 flex items-center justify-center text-red-400 bg-red-50 rounded-xl active:scale-90 transition-all"
+                          aria-label="Hapus bahan"
+                          className="w-9 h-9 flex items-center justify-center text-red-400 bg-red-50 rounded-xl active:scale-90 transition-transform motion-reduce:transition-none"
                         >
                           <X size={16}/>
                         </button>
@@ -512,7 +537,7 @@ export default function MenuTab({ toast }:any) {
                 subtitle="Pilihan tunggal saat checkout (mis. S/M/L). Harga menggantikan harga dasar."
                 addLabel="Tambah Varian"
                 emptyHint="Belum ada varian. Menu memakai satu harga."
-                rows={form.variants || []}
+                rows={form.variants ?? EMPTY_OPTION_ROWS}
                 onAdd={addVariant} onUpdate={updateVariant} onRemove={removeVariant}
               />
               <OptionRowsEditor
@@ -520,7 +545,7 @@ export default function MenuTab({ toast }:any) {
                 subtitle="Pilihan ganda berbayar (mis. Extra Shot, Oat Milk). Harga ditambahkan."
                 addLabel="Tambah Modifier"
                 emptyHint="Belum ada tambahan."
-                rows={form.modifiers || []}
+                rows={form.modifiers ?? EMPTY_OPTION_ROWS}
                 onAdd={addModifier} onUpdate={updateModifier} onRemove={removeModifier}
               />
 
@@ -533,14 +558,14 @@ export default function MenuTab({ toast }:any) {
                   <p className="text-sm font-black text-slate-800">Tersedia untuk dijual</p>
                   <p className="text-[11px] text-slate-400 font-medium uppercase tracking-wider">Tampil di halaman POS</p>
                 </div>
-                <div className={`h-[26px] w-12 rounded-full transition-all relative shrink-0 ${form.is_available?'bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.3)]':'bg-slate-200'}`}>
-                  <div className={`h-[22px] w-[22px] bg-white rounded-full absolute top-0.5 shadow-sm transition-all duration-300 ${form.is_available?'left-[24px]':'left-0.5'}`}/>
+                <div className={`h-[26px] w-12 rounded-full transition-[background-color,box-shadow] relative shrink-0 ${form.is_available?'bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.3)]':'bg-slate-200'}`}>
+                  <div className={`h-[22px] w-[22px] bg-white rounded-full absolute top-0.5 shadow-sm transition-[left] duration-300 motion-reduce:transition-none ${form.is_available?'left-[24px]':'left-0.5'}`}/>
                 </div>
               </div>
 
               <button
                 type="submit"
-                className="w-full h-14 bg-slate-900 text-white font-black rounded-2xl active:scale-[0.98] flex items-center justify-center gap-2 shadow-lg shadow-slate-900/10 transition-all mt-6"
+                className="w-full h-14 bg-slate-900 text-white font-black rounded-2xl active:scale-[0.98] flex items-center justify-center gap-2 shadow-lg shadow-slate-900/10 transition-transform motion-reduce:transition-none mt-6"
               >
                 {form.id ? 'Perbarui Menu' : 'Simpan Menu Baru'}
               </button>

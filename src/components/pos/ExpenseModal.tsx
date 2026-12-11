@@ -6,7 +6,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // src/components/pos/ExpenseModal.tsx
 // Catat pengeluaran operasional mendadak — sumber: saldo kasir awal hari ini
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo, useRef, useId } from 'react';
 import { X, Receipt, Wallet, AlertCircle } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import { useModalBehavior } from '@/hooks/useModalBehavior';
@@ -28,6 +28,75 @@ function getExpenseSource(expense: { source?: string; category?: string }) {
   return expense.source || (expense.category === 'Bahan Baku' ? 'inventory' : 'cashier');
 }
 
+interface ExpenseItem { description: string; amount: number }
+
+function CashSourceSummary({ kasirAwal, todayTotal, kasirSisa, hasTodayCash }: {
+  kasirAwal: number;
+  todayTotal: number;
+  kasirSisa: number;
+  hasTodayCash: boolean;
+}) {
+  return (
+    <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4">
+      <div className="flex items-center gap-2 mb-3">
+        <Wallet size={16} className="text-orange-500" />
+        <p className="text-xs font-black text-slate-500">Sumber dana kasir hari ini</p>
+      </div>
+      <div className="grid grid-cols-3 gap-2 text-center">
+        <div className="bg-orange-50 rounded-xl p-2.5">
+          <p className="text-[10px] text-orange-400 font-bold mb-1">Saldo Awal</p>
+          <p className={`font-black text-sm ${kasirAwal > 0 ? 'text-orange-600' : 'text-slate-300'}`}>
+            {kasirAwal > 0 ? fRp(kasirAwal) : 'Belum ada'}
+          </p>
+        </div>
+        <div className="bg-red-50 rounded-xl p-2.5">
+          <p className="text-[10px] text-red-400 font-bold mb-1">Dipakai</p>
+          <p className={`font-black text-sm ${todayTotal > 0 ? 'text-red-600' : 'text-slate-300'}`}>
+            {todayTotal > 0 ? fRp(todayTotal) : 'Belum ada'}
+          </p>
+        </div>
+        <div className={`rounded-xl p-2.5 ${kasirSisa < 0 ? 'bg-red-100' : 'bg-green-50'}`}>
+          <p className={`text-[10px] font-bold mb-1 ${kasirSisa < 0 ? 'text-red-500' : 'text-green-500'}`}>Sisa</p>
+          <p className={`font-black text-sm ${kasirAwal > 0 ? (kasirSisa < 0 ? 'text-red-600' : 'text-green-600') : 'text-slate-300'}`}>
+            {kasirAwal > 0 ? fRp(Math.max(0, kasirSisa)) : 'Belum ada'}
+          </p>
+        </div>
+      </div>
+      {!hasTodayCash && (
+        <p className="text-[10px] text-slate-400 mt-2 text-center">
+          Belum ada saldo awal hari ini. Pengeluaran tetap bisa dicatat.
+        </p>
+      )}
+      <p className="text-[10px] text-slate-400 mt-2 text-center">
+        Restock bahan baku dari tab Stok tidak dihitung ke saldo kasir.
+      </p>
+    </div>
+  );
+}
+
+function TodayExpenseList({ expenses, total }: { expenses: ExpenseItem[]; total: number }) {
+  return (
+    <div className="bg-red-50 border border-red-100 rounded-2xl p-3">
+      <p className="text-xs text-red-600 font-black mb-2">Pengeluaran hari ini</p>
+      <div className="space-y-1">
+        {expenses.slice(0, 4).map((e, i) => (
+          <div key={i} className="flex justify-between items-center">
+            <p className="text-xs text-red-500 truncate flex-1 mr-2">• {e.description}</p>
+            <p className="text-xs text-red-600 font-bold shrink-0">{fRp(e.amount)}</p>
+          </div>
+        ))}
+        {expenses.length > 4 && (
+          <p className="text-xs text-red-400 text-center">+{expenses.length - 4} lainnya</p>
+        )}
+      </div>
+      <div className="border-t border-red-200 mt-2 pt-2 flex justify-between">
+        <p className="text-xs text-red-600 font-black">Total</p>
+        <p className="text-xs text-red-700 font-black">{fRp(total)}</p>
+      </div>
+    </div>
+  );
+}
+
 export default function ExpenseModal({ onClose, cashierName, toast }: Props) {
   const { saveExpense, expenses, cashRegister } = useStore();
   const [amount, setAmount]       = useState('');
@@ -35,6 +104,9 @@ export default function ExpenseModal({ onClose, cashierName, toast }: Props) {
   const [category, setCategory]   = useState('Operasional');
   const [saving, setSaving]       = useState(false);
   const saveInFlight = useRef(false);
+  const descriptionId = useId();
+  const amountId = useId();
+  const categoryLabelId = useId();
 
   const numVal = parseInt(amount.replace(/\D/g, '')) || 0;
 
@@ -111,70 +183,17 @@ export default function ExpenseModal({ onClose, cashierName, toast }: Props) {
 
         <div className="px-5 py-4 space-y-4" style={{ marginTop: -8 }}>
 
-          {/* Info saldo kasir */}
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4">
-            <div className="flex items-center gap-2 mb-3">
-              <Wallet size={16} className="text-orange-500" />
-              <p className="text-xs font-black text-slate-500">Sumber dana kasir hari ini</p>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="bg-orange-50 rounded-xl p-2.5">
-                <p className="text-[10px] text-orange-400 font-bold mb-1">Saldo Awal</p>
-                <p className={`font-black text-sm ${kasirAwal > 0 ? 'text-orange-600' : 'text-slate-300'}`}>
-                  {kasirAwal > 0 ? fRp(kasirAwal) : 'Belum ada'}
-                </p>
-              </div>
-              <div className="bg-red-50 rounded-xl p-2.5">
-                <p className="text-[10px] text-red-400 font-bold mb-1">Dipakai</p>
-                <p className={`font-black text-sm ${todayTotal > 0 ? 'text-red-600' : 'text-slate-300'}`}>
-                  {todayTotal > 0 ? fRp(todayTotal) : 'Belum ada'}
-                </p>
-              </div>
-              <div className={`rounded-xl p-2.5 ${kasirSisa < 0 ? 'bg-red-100' : 'bg-green-50'}`}>
-                <p className={`text-[10px] font-bold mb-1 ${kasirSisa < 0 ? 'text-red-500' : 'text-green-500'}`}>Sisa</p>
-                <p className={`font-black text-sm ${kasirAwal > 0 ? (kasirSisa < 0 ? 'text-red-600' : 'text-green-600') : 'text-slate-300'}`}>
-                  {kasirAwal > 0 ? fRp(Math.max(0, kasirSisa)) : 'Belum ada'}
-                </p>
-              </div>
-            </div>
-            {!todayCash && (
-              <p className="text-[10px] text-slate-400 mt-2 text-center">
-                Belum ada saldo awal hari ini. Pengeluaran tetap bisa dicatat.
-              </p>
-            )}
-            <p className="text-[10px] text-slate-400 mt-2 text-center">
-              Restock bahan baku dari tab Stok tidak dihitung ke saldo kasir.
-            </p>
-          </div>
+          <CashSourceSummary kasirAwal={kasirAwal} todayTotal={todayTotal} kasirSisa={kasirSisa} hasTodayCash={!!todayCash} />
 
-          {/* Riwayat singkat hari ini */}
-          {todayExpenses.length > 0 && (
-            <div className="bg-red-50 border border-red-100 rounded-2xl p-3">
-              <p className="text-xs text-red-600 font-black mb-2">Pengeluaran hari ini</p>
-              <div className="space-y-1">
-                {todayExpenses.slice(0, 4).map((e, i) => (
-                  <div key={i} className="flex justify-between items-center">
-                    <p className="text-xs text-red-500 truncate flex-1 mr-2">• {e.description}</p>
-                    <p className="text-xs text-red-600 font-bold shrink-0">{fRp(e.amount)}</p>
-                  </div>
-                ))}
-                {todayExpenses.length > 4 && (
-                  <p className="text-xs text-red-400 text-center">+{todayExpenses.length - 4} lainnya</p>
-                )}
-              </div>
-              <div className="border-t border-red-200 mt-2 pt-2 flex justify-between">
-                <p className="text-xs text-red-600 font-black">Total</p>
-                <p className="text-xs text-red-700 font-black">{fRp(todayTotal)}</p>
-              </div>
-            </div>
-          )}
+          {todayExpenses.length > 0 && <TodayExpenseList expenses={todayExpenses} total={todayTotal} />}
 
           {/* Form input */}
           <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4 space-y-4">
             {/* Keterangan */}
             <div>
-              <label className="text-xs font-black text-slate-500 mb-1.5 block">KETERANGAN *</label>
+              <label htmlFor={descriptionId} className="text-xs font-black text-slate-500 mb-1.5 block">Keterangan *</label>
               <input
+                id={descriptionId}
                 value={description}
                 onChange={e => setDescription(e.target.value)}
                 placeholder="cth: beli gas, es batu, plastik..."
@@ -186,11 +205,11 @@ export default function ExpenseModal({ onClose, cashierName, toast }: Props) {
 
             {/* Kategori */}
             <div>
-              <label className="text-xs font-black text-slate-500 mb-1.5 block">Kategori</label>
-              <div className="flex gap-1.5 flex-wrap">
+              <p id={categoryLabelId} className="text-xs font-black text-slate-500 mb-1.5 block">Kategori</p>
+              <div role="group" aria-labelledby={categoryLabelId} className="flex gap-1.5 flex-wrap">
                 {CATEGORIES.map(cat => (
                   <button type="button" key={cat} onClick={() => setCategory(cat)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-[color,background-color,box-shadow,transform] motion-reduce:transition-none active:scale-95 ${
                       category === cat
                         ? 'bg-red-500 text-white shadow-sm'
                         : 'bg-slate-100 text-slate-600'
@@ -203,10 +222,11 @@ export default function ExpenseModal({ onClose, cashierName, toast }: Props) {
 
             {/* Jumlah */}
             <div>
-              <label className="text-xs font-black text-slate-500 mb-1.5 block">JUMLAH *</label>
+              <label htmlFor={amountId} className="text-xs font-black text-slate-500 mb-1.5 block">Jumlah *</label>
               <div className="relative">
                 <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 font-bold">Rp</span>
                 <input
+                  id={amountId}
                   type="number" inputMode="numeric"
                   value={amount}
                   onChange={e => setAmount(e.target.value)}
@@ -228,7 +248,7 @@ export default function ExpenseModal({ onClose, cashierName, toast }: Props) {
               <div className="grid grid-cols-3 gap-1.5 mt-2.5">
                 {QUICK_AMOUNTS.map(q => (
                   <button type="button" key={q} onClick={() => setAmount(String(q))}
-                    className={`py-2 rounded-xl text-xs font-black border-2 transition-all active:scale-95 ${
+                    className={`py-2 rounded-xl text-xs font-black border-2 transition-[color,background-color,border-color,transform] motion-reduce:transition-none active:scale-95 ${
                       numVal === q
                         ? 'border-red-400 bg-red-50 text-red-600'
                         : 'border-slate-100 bg-slate-50 text-slate-600'

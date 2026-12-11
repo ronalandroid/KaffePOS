@@ -4,7 +4,7 @@
 
 
 // src/components/history/HistoryTab.tsx — KaffePOS v4 — PrintActionSheet
-import { memo, useState, useMemo, useCallback, useRef } from 'react';
+import { memo, useState, useMemo, useCallback, useRef, useId } from 'react';
 import { X, Ban, Search, Printer, ChevronDown } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import PrintActionSheet from '@/components/pos/PrintActionSheet';
@@ -53,6 +53,8 @@ export default function HistoryTab({
   const [showPrintSheet, setShowPrintSheet] = useState(false);
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
   const dSearch = useDebouncedValue(search, 300);
+  const searchInputId = useId();
+  const voidReasonId = useId();
 
   // ── Period filter ────────────────────────────────────────────
   const periodCutoff = useMemo((): number | null => {
@@ -142,12 +144,14 @@ export default function HistoryTab({
 
         {/* Search */}
         <div className="relative mb-5">
-          <Search size={20} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300"/>
+          <label htmlFor={searchInputId} className="sr-only">Cari transaksi</label>
+          <Search size={20} aria-hidden="true" className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300"/>
           <input
+            id={searchInputId}
             value={search}
             onChange={e=>setSearch(e.target.value)}
             placeholder="Cari ID, menu, atau kasir..."
-            className="w-full h-12 bg-slate-50/50 border border-slate-100 rounded-2xl pl-12 pr-4 text-[15px] focus:outline-none focus:ring-4 focus:ring-[#FF6A00]/5 focus:border-[#FF6A00]/20 transition-all font-bold text-slate-700 placeholder:text-slate-300 shadow-sm"
+            className="w-full h-12 bg-slate-50/50 border border-slate-100 rounded-2xl pl-12 pr-4 text-[15px] focus:outline-none focus:ring-4 focus:ring-[#FF6A00]/5 focus:border-[#FF6A00]/20 transition-[border-color,box-shadow] font-bold text-slate-700 placeholder:text-slate-300 shadow-sm"
           />
         </div>
 
@@ -157,7 +161,7 @@ export default function HistoryTab({
             <button type="button"
               key={p.id}
               onClick={() => setPeriod(p.id)}
-              className={`shrink-0 pb-3 text-[13px] font-black uppercase tracking-widest transition-all relative ${
+              className={`shrink-0 pb-3 text-[13px] font-black uppercase tracking-widest transition-colors relative ${
                 period===p.id
                   ? 'text-[#FF6A00]'
                   : 'text-slate-400 hover:text-slate-600'
@@ -258,13 +262,13 @@ export default function HistoryTab({
             <div className="space-y-3">
               <button type="button"
                 onClick={() => handlePrint(detail)}
-                className="w-full py-5 bg-white border-2 border-slate-100 text-slate-700 font-black text-[15px] rounded-[24px] flex items-center justify-center gap-3 active:scale-95 transition-all hover:border-[#FF6A00]/30 hover:bg-orange-50/30">
+                className="w-full py-5 bg-white border-2 border-slate-100 text-slate-700 font-black text-[15px] rounded-[24px] flex items-center justify-center gap-3 active:scale-95 transition-[transform,background-color,border-color] motion-reduce:transition-none hover:border-[#FF6A00]/30 hover:bg-orange-50/30">
                 <Printer size={20}/> Cetak Struk
               </button>
 
               {!detail.is_void ? (
                 <button type="button" onClick={() => setShowVoid(detail)}
-                  className="w-full py-5 text-rose-400 font-black text-[15px] rounded-[24px] flex items-center justify-center gap-3 active:scale-95 transition-all hover:bg-rose-50">
+                  className="w-full py-5 text-rose-400 font-black text-[15px] rounded-[24px] flex items-center justify-center gap-3 active:scale-95 transition-[transform,background-color] motion-reduce:transition-none hover:bg-rose-50">
                   <Ban size={20}/> Void Transaksi
                 </button>
               ) : (
@@ -289,8 +293,8 @@ export default function HistoryTab({
           >
             <h3 id="history-void-title" className="font-black text-lg text-red-600 mb-1">Void Transaksi?</h3>
             <p className="text-slate-500 text-sm mb-4">{fRp(showVoid.total)} · {getTransactionDisplayNumber(showVoid)}</p>
-            <label className="text-xs font-bold text-slate-500 mb-1 block">Alasan Void *</label>
-            <input value={voidR} onChange={e=>setVoidR(e.target.value)}
+            <label htmlFor={voidReasonId} className="text-xs font-bold text-slate-500 mb-1 block">Alasan Void *</label>
+            <input id={voidReasonId} value={voidR} onChange={e=>setVoidR(e.target.value)}
               placeholder="Contoh: Salah input, customer cancel..."
               className="w-full border border-slate-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-red-400 mb-4"
               style={{fontSize:16}} autoFocus

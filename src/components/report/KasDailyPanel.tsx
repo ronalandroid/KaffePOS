@@ -75,8 +75,120 @@ function groupByDay(cashRegister: CashRegisterEntry[], expenses: ExpenseEntry[],
     .sort((a, b) => new Date(b.dateStr).getTime() - new Date(a.dateStr).getTime());
 }
 
+type DayGroup = ReturnType<typeof groupByDay>[0];
+
+function OpeningList({ opens }: { opens: CashRegisterEntry[] }) {
+  return (
+    <div>
+      <p className="mb-1 text-[12px] font-semibold text-slate-600">Saldo kasir awal</p>
+      {opens.map((c, i) => (
+        <div key={i} className="flex justify-between py-1">
+          <div>
+            <p className="text-[13px] text-slate-800">{c.opened_by}</p>
+            {c.note && <p className="text-[12px] text-slate-500">{c.note}</p>}
+          </div>
+          <p className="text-[13px] font-bold text-slate-900 kaffe-num">{fRp(c.amount)}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ExpenseList({ exps, saldoAwal }: { exps: ExpenseEntry[]; saldoAwal: number }) {
+  return (
+    <div>
+      <p className="mb-1 text-[12px] font-semibold text-slate-600">Detail pengeluaran</p>
+      <div className="space-y-1">
+        {exps.map((e, i) => (
+          <div key={i} className="flex justify-between items-start py-1 border-b border-[var(--brand-hairline)] last:border-0">
+            <div className="flex-1 min-w-0 mr-2">
+              <p className="truncate text-[13px] font-semibold text-slate-800">{e.description}</p>
+              <p className="text-[12px] text-slate-500">
+                {e.category} · {new Date(e.date).toLocaleString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                {e.cashier ? ` · ${e.cashier}` : ''}
+                {e.amount > saldoAwal && saldoAwal > 0
+                  ? <span className="ml-1 text-amber-700">· dari penjualan</span>
+                  : ''}
+              </p>
+            </div>
+            <p className="shrink-0 text-[13px] font-bold text-rose-700 kaffe-num">-{fRp(e.amount)}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface DayDetailProps {
+  day: DayGroup;
+  saldoAwal: number;
+  totalExp: number;
+  selisih: number;
+  fromSales: number;
+  netKas: number;
+}
+
+function DayDetail({ day, saldoAwal, totalExp, selisih, fromSales, netKas }: DayDetailProps) {
+  return (
+    <div className="space-y-4 bg-white px-4 pb-4 pt-3">
+      {/* Summary bar */}
+      <div className="grid grid-cols-3 divide-x divide-[var(--brand-hairline)] rounded-xl border border-[var(--brand-panel-border)]">
+        <div className="px-3 py-2.5">
+          <p className="text-[11.5px] font-medium text-slate-500">Saldo awal</p>
+          <p className="mt-0.5 text-[13.5px] font-bold text-slate-900 kaffe-num">{fRp(saldoAwal)}</p>
+        </div>
+        <div className="px-3 py-2.5">
+          <p className="text-[11.5px] font-medium text-slate-500">Pengeluaran</p>
+          <p className="mt-0.5 text-[13.5px] font-bold text-rose-700 kaffe-num">-{fRp(totalExp)}</p>
+        </div>
+        <div className="px-3 py-2.5">
+          <p className="text-[11.5px] font-medium text-slate-500">
+            {selisih >= 0 ? 'Sisa kasir' : 'Defisit'}
+          </p>
+          <p className={`mt-0.5 text-[13.5px] font-bold kaffe-num ${selisih >= 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+            {fRp(Math.abs(selisih))}
+          </p>
+        </div>
+      </div>
+
+      {/* Ambil dari penjualan notice */}
+      {fromSales > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-start gap-2">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-700" />
+          <div>
+            <p className="text-[12px] font-bold text-amber-800">Diambil dari saldo penjualan</p>
+            <p className="text-[12px] text-amber-800">
+              Saldo kasir tidak cukup. {fRp(fromSales)} diambil dari pendapatan hari ini ({fRp(day.revenue)})
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Kas awal detail */}
+      {day.opens.length > 0 && <OpeningList opens={day.opens} />}
+
+      {/* Pengeluaran detail */}
+      {day.exps.length > 0 && <ExpenseList exps={day.exps} saldoAwal={saldoAwal} />}
+
+      {/* Posisi kas akhir hari */}
+      <div className="flex items-center justify-between border-t border-[var(--brand-panel-border)] pt-3">
+        <div>
+          <p className="text-[13px] font-bold text-slate-900">Kas akhir hari</p>
+          <p className="text-[12px] text-slate-500">Saldo + Penjualan - Pengeluaran</p>
+        </div>
+        <div className="text-right">
+          <p className={`text-[15px] font-extrabold kaffe-num ${netKas >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+            {fRp(netKas)}
+          </p>
+          <p className="text-[11.5px] text-slate-500 kaffe-num">{`${fRp(saldoAwal)} + ${fRp(day.revenue)} - ${fRp(totalExp)}`}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface DayRowProps {
-  day: ReturnType<typeof groupByDay>[0];
+  day: DayGroup;
   defaultOpen?: boolean;
 }
 
@@ -123,94 +235,7 @@ function DayRow({ day, defaultOpen = false }: DayRowProps) {
 
       {/* Detail expand */}
       {open && (
-        <div className="space-y-4 bg-white px-4 pb-4 pt-3">
-          {/* Summary bar */}
-          <div className="grid grid-cols-3 divide-x divide-[var(--brand-hairline)] rounded-xl border border-[var(--brand-panel-border)]">
-            <div className="px-3 py-2.5">
-              <p className="text-[11.5px] font-medium text-slate-500">Saldo awal</p>
-              <p className="mt-0.5 text-[13.5px] font-bold text-slate-900 kaffe-num">{fRp(saldoAwal)}</p>
-            </div>
-            <div className="px-3 py-2.5">
-              <p className="text-[11.5px] font-medium text-slate-500">Pengeluaran</p>
-              <p className="mt-0.5 text-[13.5px] font-bold text-rose-700 kaffe-num">-{fRp(totalExp)}</p>
-            </div>
-            <div className="px-3 py-2.5">
-              <p className="text-[11.5px] font-medium text-slate-500">
-                {selisih >= 0 ? 'Sisa kasir' : 'Defisit'}
-              </p>
-              <p className={`mt-0.5 text-[13.5px] font-bold kaffe-num ${selisih >= 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
-                {fRp(Math.abs(selisih))}
-              </p>
-            </div>
-          </div>
-
-          {/* Ambil dari penjualan notice */}
-          {fromSales > 0 && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-start gap-2">
-              <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-700" />
-              <div>
-                <p className="text-[12px] font-bold text-amber-800">Diambil dari saldo penjualan</p>
-                <p className="text-[12px] text-amber-800">
-                  Saldo kasir tidak cukup. {fRp(fromSales)} diambil dari pendapatan hari ini ({fRp(day.revenue)})
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* Kas awal detail */}
-          {day.opens.length > 0 && (
-            <div>
-              <p className="mb-1 text-[12px] font-semibold text-slate-600">Saldo kasir awal</p>
-              {day.opens.map((c, i) => (
-                <div key={i} className="flex justify-between py-1">
-                  <div>
-                    <p className="text-[13px] text-slate-800">{c.opened_by}</p>
-                    {c.note && <p className="text-[12px] text-slate-500">{c.note}</p>}
-                  </div>
-                  <p className="text-[13px] font-bold text-slate-900 kaffe-num">{fRp(c.amount)}</p>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Pengeluaran detail */}
-          {day.exps.length > 0 && (
-            <div>
-              <p className="mb-1 text-[12px] font-semibold text-slate-600">Detail pengeluaran</p>
-              <div className="space-y-1">
-                {day.exps.map((e, i) => (
-                  <div key={i} className="flex justify-between items-start py-1 border-b border-[var(--brand-hairline)] last:border-0">
-                    <div className="flex-1 min-w-0 mr-2">
-                      <p className="truncate text-[13px] font-semibold text-slate-800">{e.description}</p>
-                      <p className="text-[12px] text-slate-500">
-                        {e.category} · {new Date(e.date).toLocaleString('id-ID', { hour: '2-digit', minute: '2-digit' })}
-                        {e.cashier ? ` · ${e.cashier}` : ''}
-                        {e.amount > saldoAwal && saldoAwal > 0
-                          ? <span className="ml-1 text-amber-700">· dari penjualan</span>
-                          : ''}
-                      </p>
-                    </div>
-                    <p className="shrink-0 text-[13px] font-bold text-rose-700 kaffe-num">-{fRp(e.amount)}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Posisi kas akhir hari */}
-          <div className="flex items-center justify-between border-t border-[var(--brand-panel-border)] pt-3">
-            <div>
-              <p className="text-[13px] font-bold text-slate-900">Kas akhir hari</p>
-              <p className="text-[12px] text-slate-500">Saldo + Penjualan - Pengeluaran</p>
-            </div>
-            <div className="text-right">
-              <p className={`text-[15px] font-extrabold kaffe-num ${netKas >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                {fRp(netKas)}
-              </p>
-              <p className="text-[11.5px] text-slate-500 kaffe-num">{`${fRp(saldoAwal)} + ${fRp(day.revenue)} - ${fRp(totalExp)}`}</p>
-            </div>
-          </div>
-        </div>
+        <DayDetail day={day} saldoAwal={saldoAwal} totalExp={totalExp} selisih={selisih} fromSales={fromSales} netKas={netKas} />
       )}
     </div>
   );

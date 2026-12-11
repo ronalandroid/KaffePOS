@@ -175,6 +175,64 @@ function Spinner() {
   return <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />;
 }
 
+type PrinterState = ReturnType<typeof usePrinter>;
+
+function getBtStatus(printer: PrinterState) {
+  return printer.btReconnecting
+    ? { label: 'Menghubungkan...', color: 'text-yellow-500', dot: 'bg-amber-400' }
+    : printer.btConnected
+      ? { label: printer.btName || 'Terhubung',  color: 'text-green-500',  dot: 'bg-emerald-500' }
+      : { label: 'Belum terhubung', color: 'text-slate-400', dot: 'bg-slate-300' };
+}
+
+function getUsbStatus(printer: PrinterState) {
+  return printer.usbConnected
+    ? { label: printer.usbName || 'USB Terhubung', color: 'text-green-500', dot: 'bg-emerald-500' }
+    : { label: 'Colok kabel OTG ke printer', color: 'text-slate-400', dot: '' };
+}
+
+function ReceiptPreview({ tx, storeName }: { tx: any; storeName: string }) {
+  return (
+    <div
+      aria-label="Preview struk"
+      className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-4 font-mono text-[11px] text-slate-700"
+    >
+      <div className="text-center font-black text-slate-900">{storeName}</div>
+      <div className="mt-1 text-center text-[10px] text-slate-500">{getTransactionDisplayNumber(tx)}</div>
+      {tx.customer_name && <div className="mt-1 text-center font-bold text-slate-800">{tx.customer_name}</div>}
+      <div className="my-3 border-t border-dashed border-slate-300" />
+      <div className="space-y-2">
+        {(tx.items || []).map((item: any, index: number) => (
+          <div key={`${item.name}-${index}`}>
+            <div className="flex justify-between gap-3">
+              <span className="min-w-0 truncate">{item.name}</span>
+              <span className="shrink-0">{fRp(item.subtotal)}</span>
+            </div>
+            <div className="text-[10px] text-slate-400">{item.qty} x {fRp(item.price)}</div>
+          </div>
+        ))}
+      </div>
+      <div className="my-3 border-t border-dashed border-slate-300" />
+      {tx.discount > 0 && (
+        <div className="flex justify-between text-slate-500">
+          <span>Diskon</span>
+          <span>-{fRp(tx.discount)}</span>
+        </div>
+      )}
+      {tx.tax > 0 && (
+        <div className="flex justify-between text-slate-500">
+          <span>Pajak</span>
+          <span>{fRp(tx.tax)}</span>
+        </div>
+      )}
+      <div className="mt-1 flex justify-between text-sm font-black text-slate-900">
+        <span>Total</span>
+        <span>{fRp(tx.total)}</span>
+      </div>
+    </div>
+  );
+}
+
 // ── Komponen utama ───────────────────────────────────────────────────────────
 export default function PrintActionSheet({
   visible, onClose, transaction, storeSettings, allowThermalPrint = true, toast,
@@ -265,15 +323,8 @@ export default function PrintActionSheet({
     } finally { setLoading(null); }
   };
 
-  const btStatus = printer.btReconnecting
-    ? { label: 'Menghubungkan...', color: 'text-yellow-500', dot: 'bg-amber-400' }
-    : printer.btConnected
-      ? { label: printer.btName || 'Terhubung',  color: 'text-green-500',  dot: 'bg-emerald-500' }
-      : { label: 'Belum terhubung', color: 'text-slate-400', dot: 'bg-slate-300' };
-
-  const usbStatus = printer.usbConnected
-    ? { label: printer.usbName || 'USB Terhubung', color: 'text-green-500', dot: 'bg-emerald-500' }
-    : { label: 'Colok kabel OTG ke printer', color: 'text-slate-400', dot: '' };
+  const btStatus = getBtStatus(printer);
+  const usbStatus = getUsbStatus(printer);
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -312,43 +363,7 @@ export default function PrintActionSheet({
         </div>
 
         <div className="px-4 pt-3">
-          <div
-            aria-label="Preview struk"
-            className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-4 font-mono text-[11px] text-slate-700"
-          >
-            <div className="text-center font-black text-slate-900">{storeName}</div>
-            <div className="mt-1 text-center text-[10px] text-slate-500">{getTransactionDisplayNumber(tx)}</div>
-            {tx.customer_name && <div className="mt-1 text-center font-bold text-slate-800">{tx.customer_name}</div>}
-            <div className="my-3 border-t border-dashed border-slate-300" />
-            <div className="space-y-2">
-              {(tx.items || []).map((item: any, index: number) => (
-                <div key={`${item.name}-${index}`}>
-                  <div className="flex justify-between gap-3">
-                    <span className="min-w-0 truncate">{item.name}</span>
-                    <span className="shrink-0">{fRp(item.subtotal)}</span>
-                  </div>
-                  <div className="text-[10px] text-slate-400">{item.qty} x {fRp(item.price)}</div>
-                </div>
-              ))}
-            </div>
-            <div className="my-3 border-t border-dashed border-slate-300" />
-            {tx.discount > 0 && (
-              <div className="flex justify-between text-slate-500">
-                <span>Diskon</span>
-                <span>-{fRp(tx.discount)}</span>
-              </div>
-            )}
-            {tx.tax > 0 && (
-              <div className="flex justify-between text-slate-500">
-                <span>Pajak</span>
-                <span>{fRp(tx.tax)}</span>
-              </div>
-            )}
-            <div className="mt-1 flex justify-between text-sm font-black text-slate-900">
-              <span>Total</span>
-              <span>{fRp(tx.total)}</span>
-            </div>
-          </div>
+          <ReceiptPreview tx={tx} storeName={storeName} />
         </div>
 
         {/* Options */}

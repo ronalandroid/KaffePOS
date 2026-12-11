@@ -4,7 +4,7 @@
  
  
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
+import { Suspense, lazy, useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './contexts/AuthContext';
 import { App as CapApp } from '@capacitor/app';
@@ -133,6 +133,12 @@ function ExitConfirmDialog({ show, onConfirm, onCancel }: { show: boolean; onCon
   );
 }
 
+function AdminCommissionRoute({ isAuthenticated, children }: { isAuthenticated: boolean; children: ReactNode }) {
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  if (!isAdminCommissionEnabled()) return <Navigate to="/admin" replace />;
+  return <>{children}</>;
+}
+
 function AppRoutes() {
   const { isAuthenticated, loading } = useAuth();
   const location = useLocation();
@@ -171,13 +177,13 @@ function AppRoutes() {
         isAuthenticated ? <AdminPanel /> : <Navigate to="/login" replace />
       } />
       <Route path="/admin/affiliates" element={
-        isAuthenticated ? (isAdminCommissionEnabled() ? <AdminAffiliatePage /> : <Navigate to="/admin" replace />) : <Navigate to="/login" replace />
+        <AdminCommissionRoute isAuthenticated={isAuthenticated}><AdminAffiliatePage /></AdminCommissionRoute>
       } />
       <Route path="/admin/referrals" element={
-        isAuthenticated ? (isAdminCommissionEnabled() ? <AdminReferralPage /> : <Navigate to="/admin" replace />) : <Navigate to="/login" replace />
+        <AdminCommissionRoute isAuthenticated={isAuthenticated}><AdminReferralPage /></AdminCommissionRoute>
       } />
       <Route path="/admin/commissions" element={
-        isAuthenticated ? (isAdminCommissionEnabled() ? <AdminCommissionPage /> : <Navigate to="/admin" replace />) : <Navigate to="/login" replace />
+        <AdminCommissionRoute isAuthenticated={isAuthenticated}><AdminCommissionPage /></AdminCommissionRoute>
       } />
       <Route path="/*" element={
         isAuthenticated ? <AppShell /> : <Navigate to="/" replace />

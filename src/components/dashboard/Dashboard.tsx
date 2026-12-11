@@ -54,6 +54,43 @@ function startOfMonth(date: Date) {
   return new Date(date.getFullYear(), date.getMonth(), 1);
 }
 
+function buildTrendData(filteredTransactions: Transaction[], now: Date, range: RangeKey, rangeStart: Date) {
+  if (range === 'today') {
+    return Array.from({ length: 8 }, (_, index) => {
+      const hour = 7 + index * 2;
+      const nextHour = hour + 2;
+      const value = filteredTransactions
+        .filter((trx: Transaction) => {
+          const d = new Date(trx.date);
+          return isSameDay(d, now) && d.getHours() >= hour && d.getHours() < nextHour;
+        })
+        .reduce((sum: number, trx: Transaction) => sum + (trx.total || 0), 0);
+      return { label: `${String(hour).padStart(2, '0')}:00`, value };
+    });
+  }
+
+  const days = range === 'week' ? 7 : Math.min(14, new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate());
+  return Array.from({ length: days }, (_, index) => {
+    const dayDate = new Date(rangeStart);
+    dayDate.setDate(dayDate.getDate() + index);
+    const value = filteredTransactions
+      .filter((trx: Transaction) => isSameDay(new Date(trx.date), dayDate))
+      .reduce((sum: number, trx: Transaction) => sum + (trx.total || 0), 0);
+    return {
+      label: range === 'month'
+        ? `${dayDate.getDate()}`
+        : dayDate.toLocaleDateString('id-ID', { weekday: 'short' }).slice(0, 3),
+      value,
+    };
+  });
+}
+
+function pickRangeStart(range: RangeKey, starts: { startToday: Date; startWeek: Date; startMonth: Date }) {
+  if (range === 'today') return starts.startToday;
+  if (range === 'week') return starts.startWeek;
+  return starts.startMonth;
+}
+
 function DashboardCard({
   title,
   value,
@@ -76,6 +113,184 @@ function openDashboardTab(targetTab: Tab) {
   window.dispatchEvent(new CustomEvent('kaffepos-open-tab', { detail: { tab: targetTab } }));
 }
 
+function BetaBadge() {
+  const [showBetaBadge, setShowBetaBadge] = useState(() => {
+    try {
+      return localStorage.getItem('kpos_dashboard_beta_badge_dismissed') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  if (!showBetaBadge) return null;
+  return (
+    <span className="inline-flex h-7 items-center gap-0.5 rounded-full border border-orange-200 bg-[var(--brand-orange-soft)] pl-2.5 text-[11px] font-bold text-[var(--brand-orange-text)]">
+      Closed Beta
+      <button
+        type="button"
+        onClick={() => {
+          try {
+            localStorage.setItem('kpos_dashboard_beta_badge_dismissed', '1');
+          } catch {
+            /* ignore */
+          }
+          setShowBetaBadge(false);
+        }}
+        className="kaffe-btn-compact flex h-7 w-7 items-center justify-center rounded-full hover:bg-orange-100"
+        aria-label="Sembunyikan badge beta"
+        title="Sembunyikan badge beta"
+      >
+        <X size={16} aria-hidden="true" />
+      </button>
+    </span>
+  );
+}
+
+function TrialBanner({ daysRemaining }: { daysRemaining: number }) {
+  return (
+    <div className="kaffe-card px-5 py-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="kaffe-eyebrow !text-[var(--brand-orange-text)]">Trial Signature</p>
+          <h2 className="mt-1 font-display text-xl font-extrabold text-slate-900">
+            {daysRemaining} hari full fitur premium tersisa
+          </h2>
+          <p className="mt-1 text-[13px] font-medium leading-relaxed text-slate-600">
+            {TRIAL_MESSAGE}
+          </p>
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-orange-100">
+            <div
+              className="h-full rounded-full bg-[#FF6A00] transition-[width] motion-reduce:transition-none"
+              style={{ width: `${Math.min(100, Math.max(0, ((14 - daysRemaining) / 14) * 100))}%` }}
+            />
+          </div>
+          <p className="mt-2 text-[12px] font-semibold text-slate-600">
+            Hari ke-{Math.min(14, Math.max(1, 14 - daysRemaining + 1))} dari 14. Upgrade bisa kapan saja tanpa mengganggu transaksi.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => openDashboardTab('settings')}
+          className="kaffe-gradient-cta inline-flex h-11 shrink-0 items-center justify-center rounded-xl px-5 text-[14px] font-bold"
+        >
+          Lihat Paket
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function OnboardingPanel({ onboarding }: { onboarding: ReturnType<typeof getOnboardingChecklist> }) {
+  return (
+    <div className="kaffe-panel rounded-[20px] p-5 md:p-6">
+      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+        <div>
+          <p className="kaffe-eyebrow !text-[var(--brand-orange-text)]">Checklist onboarding</p>
+          <h2 className="mt-1 font-display text-lg font-extrabold text-slate-900">
+            {onboarding.completedCount}/{onboarding.totalCount} langkah siap dipakai
+          </h2>
+          <p className="mt-1 text-[13px] font-semibold text-slate-500">
+            Selesaikan setup inti agar toko siap transaksi, stok, dan laporan.
+          </p>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 md:w-44">
+          <div className="h-full rounded-full bg-[#FF6A00]" style={{ width: `${onboarding.progressPercent}%` }} />
+        </div>
+      </div>
+      <div className="kaffe-card-grid mt-5 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+        {onboarding.steps.map((step) => (
+          <button
+            key={step.id}
+            type="button"
+            onClick={() => openDashboardTab(step.targetTab)}
+            className={`rounded-2xl border p-4 text-left transition-colors ${
+              step.done
+                ? 'border-[var(--brand-panel-border)] bg-[var(--brand-canvas)]'
+                : 'border-[var(--brand-panel-border)] bg-white hover:border-orange-200 hover:bg-[var(--brand-orange-soft)]'
+            }`}
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <span className={`text-[13px] font-bold ${step.done ? 'text-slate-600 line-through decoration-slate-300' : 'text-slate-900'}`}>{step.title}</span>
+              {step.done ? <CheckCircle2 size={20} className="text-emerald-600" /> : <span className="h-4 w-4 rounded-full border-2 border-slate-200" />}
+            </div>
+            <p className="min-h-[34px] text-[12px] font-medium leading-relaxed text-slate-600">{step.description}</p>
+            <p className={`mt-3 text-[12px] font-bold ${step.done ? 'text-emerald-700' : 'text-[var(--brand-orange-text)]'}`}>
+              {step.done ? 'Selesai' : step.ctaLabel}
+            </p>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function LowStockBanner({ lowStockItems }: { lowStockItems: InventoryItem[] }) {
+  return (
+    <div className="flex flex-col gap-3 rounded-[20px] border border-rose-200 bg-rose-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-start gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-rose-600">
+          <AlertTriangle size={20} />
+        </div>
+        <div>
+          <p className="text-[14px] font-bold text-rose-800">Stok kritis perlu dicek</p>
+          <p className="mt-0.5 text-[13px] font-medium text-rose-700">
+            {lowStockItems.slice(0, 3).map((item) => `${item.name} ${item.stock} ${item.unit}`).join(' · ')}
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => openDashboardTab('warehouse')}
+        className="h-11 w-full shrink-0 rounded-xl border border-rose-200 bg-white px-4 text-[13px] font-bold text-rose-700 hover:bg-rose-100 sm:w-auto"
+      >
+        Buka Stok
+      </button>
+    </div>
+  );
+}
+
+type StockUsageRow = ReturnType<typeof getInventoryUsageMap>[number];
+
+function LowStockList({
+  lowStockItems,
+  stockUsageMap,
+}: {
+  lowStockItems: InventoryItem[];
+  stockUsageMap: Map<string, StockUsageRow>;
+}) {
+  if (lowStockItems.length === 0) {
+    return (
+      <p className="text-sm text-slate-400">Semua stok utama masih aman.</p>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      {lowStockItems.map((item) => {
+        const usage = stockUsageMap.get(item.id);
+        const pct = usage?.percent ?? (item.min_stock > 0 ? Math.min(100, Math.round((item.stock / item.min_stock) * 100)) : 100);
+        return (
+          <div key={item.id} className="space-y-2">
+            <div className="flex justify-between items-end gap-3">
+              <span className="text-[13px] font-bold text-slate-800">{item.name}</span>
+              <span className="text-[11px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md kaffe-num">
+                {item.stock} {item.unit}
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full ${pct < 50 ? 'bg-rose-500' : 'bg-amber-500'}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+            <p className="text-[11.5px] text-slate-500">
+              Terpakai {Math.round(usage?.used || 0).toLocaleString('id-ID')} {item.unit} dari total tercatat {Math.round(usage?.baseline || item.stock).toLocaleString('id-ID')} {item.unit}
+            </p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const { subscriptionAccess } = useAuth();
   // Individual selectors so kitchen realtime events and cart changes don't re-run the
@@ -94,13 +309,6 @@ export default function Dashboard() {
   const loadAll = useStore((s) => s.loadAll);
   const [range, setRange] = useState<RangeKey>('today');
   const [refreshing, setRefreshing] = useState(false);
-  const [showBetaBadge, setShowBetaBadge] = useState(() => {
-    try {
-      return localStorage.getItem('kpos_dashboard_beta_badge_dismissed') !== '1';
-    } catch {
-      return true;
-    }
-  });
 
   // Refresh the "today" baseline when the calendar day rolls over or the tab regains
   // focus — otherwise a POS left open past midnight keeps showing yesterday under "Hari Ini".
@@ -165,7 +373,7 @@ export default function Dashboard() {
     [nonVoidTransactions, startMonth]
   );
 
-  const rangeStart = range === 'today' ? startToday : range === 'week' ? startWeek : startMonth;
+  const rangeStart = pickRangeStart(range, { startToday, startWeek, startMonth });
 
   const filteredTransactions = useMemo(
     () => nonVoidTransactions.filter((t: Transaction) => new Date(t.date) >= rangeStart),
@@ -206,36 +414,10 @@ export default function Dashboard() {
     }));
   }, [filteredTransactions]);
 
-  const trendData = useMemo(() => {
-    if (range === 'today') {
-      return Array.from({ length: 8 }, (_, index) => {
-        const hour = 7 + index * 2;
-        const nextHour = hour + 2;
-        const value = filteredTransactions
-          .filter((trx: Transaction) => {
-            const d = new Date(trx.date);
-            return isSameDay(d, now) && d.getHours() >= hour && d.getHours() < nextHour;
-          })
-          .reduce((sum: number, trx: Transaction) => sum + (trx.total || 0), 0);
-        return { label: `${String(hour).padStart(2, '0')}:00`, value };
-      });
-    }
-
-    const days = range === 'week' ? 7 : Math.min(14, new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate());
-    return Array.from({ length: days }, (_, index) => {
-      const dayDate = new Date(rangeStart);
-      dayDate.setDate(dayDate.getDate() + index);
-      const value = filteredTransactions
-        .filter((trx: Transaction) => isSameDay(new Date(trx.date), dayDate))
-        .reduce((sum: number, trx: Transaction) => sum + (trx.total || 0), 0);
-      return {
-        label: range === 'month'
-          ? `${dayDate.getDate()}`
-          : dayDate.toLocaleDateString('id-ID', { weekday: 'short' }).slice(0, 3),
-        value,
-      };
-    });
-  }, [filteredTransactions, now, range, rangeStart]);
+  const trendData = useMemo(
+    () => buildTrendData(filteredTransactions, now, range, rangeStart),
+    [filteredTransactions, now, range, rangeStart]
+  );
 
   const lowStockItems = useMemo(
     () =>
@@ -303,27 +485,7 @@ export default function Dashboard() {
             </p>
             <div className="mt-0.5 flex flex-wrap items-center gap-2">
               <h1 className="font-display text-2xl font-extrabold text-slate-900 sm:text-[28px]">Dashboard</h1>
-              {showBetaBadge ? (
-                <span className="inline-flex h-7 items-center gap-0.5 rounded-full border border-orange-200 bg-[var(--brand-orange-soft)] pl-2.5 text-[11px] font-bold text-[var(--brand-orange-text)]">
-                  Closed Beta
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        localStorage.setItem('kpos_dashboard_beta_badge_dismissed', '1');
-                      } catch {
-                        /* ignore */
-                      }
-                      setShowBetaBadge(false);
-                    }}
-                    className="kaffe-btn-compact flex h-7 w-7 items-center justify-center rounded-full hover:bg-orange-100"
-                    aria-label="Sembunyikan badge beta"
-                    title="Sembunyikan badge beta"
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </button>
-                </span>
-              ) : null}
+              <BetaBadge />
             </div>
             <p className="mt-1 flex items-center gap-2 text-[13px] font-semibold text-slate-600">
               <span className={`h-1.5 w-1.5 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-rose-500'}`} aria-hidden="true" />
@@ -373,101 +535,12 @@ export default function Dashboard() {
         )}
 
         {subscriptionAccess.isTrial && subscriptionAccess.daysRemaining !== null && (
-          <div className="kaffe-card px-5 py-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <p className="kaffe-eyebrow !text-[var(--brand-orange-text)]">Trial Signature</p>
-                <h2 className="mt-1 font-display text-xl font-extrabold text-slate-900">
-                  {subscriptionAccess.daysRemaining} hari full fitur premium tersisa
-                </h2>
-                <p className="mt-1 text-[13px] font-medium leading-relaxed text-slate-600">
-                  {TRIAL_MESSAGE}
-                </p>
-                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-orange-100">
-                  <div
-                    className="h-full rounded-full bg-[#FF6A00] transition-all"
-                    style={{ width: `${Math.min(100, Math.max(0, ((14 - subscriptionAccess.daysRemaining) / 14) * 100))}%` }}
-                  />
-                </div>
-                <p className="mt-2 text-[12px] font-semibold text-slate-600">
-                  Hari ke-{Math.min(14, Math.max(1, 14 - subscriptionAccess.daysRemaining + 1))} dari 14. Upgrade bisa kapan saja tanpa mengganggu transaksi.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => openDashboardTab('settings')}
-                className="kaffe-gradient-cta inline-flex h-11 shrink-0 items-center justify-center rounded-xl px-5 text-[14px] font-bold"
-              >
-                Lihat Paket
-              </button>
-            </div>
-          </div>
+          <TrialBanner daysRemaining={subscriptionAccess.daysRemaining} />
         )}
 
-        {!onboarding.complete && (
-          <div className="kaffe-panel rounded-[20px] p-5 md:p-6">
-            <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-              <div>
-                <p className="kaffe-eyebrow !text-[var(--brand-orange-text)]">Checklist onboarding</p>
-                <h2 className="mt-1 font-display text-lg font-extrabold text-slate-900">
-                  {onboarding.completedCount}/{onboarding.totalCount} langkah siap dipakai
-                </h2>
-                <p className="mt-1 text-[13px] font-semibold text-slate-500">
-                  Selesaikan setup inti agar toko siap transaksi, stok, dan laporan.
-                </p>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 md:w-44">
-                <div className="h-full rounded-full bg-[#FF6A00]" style={{ width: `${onboarding.progressPercent}%` }} />
-              </div>
-            </div>
-            <div className="kaffe-card-grid mt-5 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-              {onboarding.steps.map((step) => (
-                <button
-                  key={step.id}
-                  type="button"
-                  onClick={() => openDashboardTab(step.targetTab)}
-                  className={`rounded-2xl border p-4 text-left transition-colors ${
-                    step.done
-                      ? 'border-[var(--brand-panel-border)] bg-[var(--brand-canvas)]'
-                      : 'border-[var(--brand-panel-border)] bg-white hover:border-orange-200 hover:bg-[var(--brand-orange-soft)]'
-                  }`}
-                >
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <span className={`text-[13px] font-bold ${step.done ? 'text-slate-600 line-through decoration-slate-300' : 'text-slate-900'}`}>{step.title}</span>
-                    {step.done ? <CheckCircle2 size={20} className="text-emerald-600" /> : <span className="h-4 w-4 rounded-full border-2 border-slate-200" />}
-                  </div>
-                  <p className="min-h-[34px] text-[12px] font-medium leading-relaxed text-slate-600">{step.description}</p>
-                  <p className={`mt-3 text-[12px] font-bold ${step.done ? 'text-emerald-700' : 'text-[var(--brand-orange-text)]'}`}>
-                    {step.done ? 'Selesai' : step.ctaLabel}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+        {!onboarding.complete && <OnboardingPanel onboarding={onboarding} />}
 
-        {lowStockItems.length > 0 && (
-          <div className="flex flex-col gap-3 rounded-[20px] border border-rose-200 bg-rose-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-rose-600">
-                <AlertTriangle size={20} />
-              </div>
-              <div>
-                <p className="text-[14px] font-bold text-rose-800">Stok kritis perlu dicek</p>
-                <p className="mt-0.5 text-[13px] font-medium text-rose-700">
-                  {lowStockItems.slice(0, 3).map((item) => `${item.name} ${item.stock} ${item.unit}`).join(' · ')}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => openDashboardTab('warehouse')}
-              className="h-11 w-full shrink-0 rounded-xl border border-rose-200 bg-white px-4 text-[13px] font-bold text-rose-700 hover:bg-rose-100 sm:w-auto"
-            >
-              Buka Stok
-            </button>
-          </div>
-        )}
+        {lowStockItems.length > 0 && <LowStockBanner lowStockItems={lowStockItems} />}
 
         <div className="kaffe-card-grid grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <DashboardCard
@@ -610,35 +683,7 @@ export default function Dashboard() {
           <div className="kaffe-panel rounded-[20px] p-5 md:p-6">
             <h3 className="font-display text-[16px] font-extrabold text-slate-900 mb-5 flex items-center gap-2">Peringatan Stok
             </h3>
-            {lowStockItems.length === 0 ? (
-              <p className="text-sm text-slate-400">Semua stok utama masih aman.</p>
-            ) : (
-              <div className="space-y-4">
-                {lowStockItems.map((item) => {
-                  const usage = stockUsageMap.get(item.id);
-                  const pct = usage?.percent ?? (item.min_stock > 0 ? Math.min(100, Math.round((item.stock / item.min_stock) * 100)) : 100);
-                  return (
-                    <div key={item.id} className="space-y-2">
-                      <div className="flex justify-between items-end gap-3">
-                        <span className="text-[13px] font-bold text-slate-800">{item.name}</span>
-                        <span className="text-[11px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md kaffe-num">
-                          {item.stock} {item.unit}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${pct < 50 ? 'bg-rose-500' : 'bg-amber-500'}`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                      <p className="text-[11.5px] text-slate-500">
-                        Terpakai {Math.round(usage?.used || 0).toLocaleString('id-ID')} {item.unit} dari total tercatat {Math.round(usage?.baseline || item.stock).toLocaleString('id-ID')} {item.unit}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <LowStockList lowStockItems={lowStockItems} stockUsageMap={stockUsageMap} />
           </div>
 
           <div className="kaffe-panel rounded-[20px] p-5 md:p-6">

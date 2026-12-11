@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // src/components/settings/LicensePanel.tsx — License/subscription, cashier name & account info
+import { useId } from 'react';
 import { BadgeCheck, CheckCircle2, KeyRound, LogOut, Save } from 'lucide-react';
 import { IS_PAYMENT_DISABLED } from '@/lib/paymentMode';
 import SubscriptionSection from './SubscriptionSection';
@@ -34,6 +35,8 @@ export default function LicensePanel({
   signOut,
 }: LicensePanelProps) {
   const activePlan = getPlanDefinition(subscriptionAccess.plan);
+  const kasirNameId = useId();
+  const kasirNameHintId = `${kasirNameId}-hint`;
   return (
     <>
       {IS_PAYMENT_DISABLED ? (
@@ -67,11 +70,11 @@ export default function LicensePanel({
       )}
 
       <div className="bg-white rounded-2xl border border-slate-100 p-4 space-y-3">
-        <p className="text-xs font-black text-slate-400">Nama kasir</p>
-        <p className="text-xs text-slate-400">Nama ini akan muncul di setiap struk sebagai identitas kasir</p>
+        <label htmlFor={kasirNameId} className="block text-xs font-black text-slate-400">Nama kasir</label>
+        <p id={kasirNameHintId} className="text-xs text-slate-400">Nama ini akan muncul di setiap struk sebagai identitas kasir</p>
         <div className="flex gap-2">
           <div className="flex-1">
-            <input value={kasirName} onChange={e => setKasirName(e.target.value)} placeholder="Nama Kasir"
+            <input id={kasirNameId} aria-describedby={kasirNameHintId} value={kasirName} onChange={e => setKasirName(e.target.value)} placeholder="Nama Kasir"
               className="w-full border border-slate-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-orange-400" style={{fontSize:16}}/>
           </div>
           <button type="button" onClick={handleSaveKasir} disabled={savingKasir||!kasirName.trim()}

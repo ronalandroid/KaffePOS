@@ -59,7 +59,7 @@ export function InsightCard({ insight }: { insight: EnhancedAiInsightCard }) {
   const Icon = meta.icon;
 
   return (
-    <article className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-orange-100 hover:shadow-[var(--brand-panel-shadow-hover)]">
+    <article className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm transition-[transform,border-color,box-shadow] motion-reduce:transition-none duration-300 hover:-translate-y-0.5 hover:border-orange-100 hover:shadow-[var(--brand-panel-shadow-hover)]">
       <div className="mb-4 flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <Icon size={20} className="shrink-0 text-orange-700" aria-hidden="true" />

@@ -22,6 +22,95 @@ interface Props { toast: { showToast: (msg: string, type: string) => void } }
 
 type ConnStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
+const CONN_STATUS_STYLES: Record<ConnStatus, { card: string; dot: string; title: string; label: string }> = {
+  connected:    { card: 'bg-green-50  border-green-200', dot: 'bg-green-500 animate-pulse', title: 'text-green-700', label: 'Terhubung' },
+  connecting:   { card: 'bg-blue-50   border-blue-200',  dot: 'bg-blue-500 animate-pulse',  title: 'text-blue-700',  label: 'Menghubungkan...' },
+  error:        { card: 'bg-red-50    border-red-200',   dot: 'bg-red-500',                 title: 'text-red-700',   label: 'Gagal terhubung' },
+  disconnected: { card: 'bg-slate-50 border-slate-200',  dot: 'bg-slate-300',               title: 'text-slate-500', label: 'Tidak terhubung' },
+};
+
+const PAPER_SIZES = [58, 80] as const;
+
+function PaperSizePicker({ paperSize, onSelect }: { paperSize: 58 | 80; onSelect: (size: 58 | 80) => void }) {
+  return (
+    <div className="bg-white rounded-2xl border border-slate-100 p-4">
+      <p className="text-xs font-black text-slate-400 mb-3">Ukuran kertas</p>
+      <div className="flex gap-3">
+        {PAPER_SIZES.map(size => (
+          <button type="button" key={size} onClick={() => onSelect(size)}
+            className={`flex-1 py-3 rounded-xl text-sm font-bold border-2 transition-[transform,background-color,border-color,color,box-shadow] motion-reduce:transition-none active:scale-95 ${
+              paperSize === size
+                ? 'bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-200'
+                : 'bg-white text-slate-600 border-slate-200'
+            }`}>
+            {size}mm
+            <p className={`text-[10px] font-normal mt-0.5 ${paperSize === size ? 'text-blue-100' : 'text-slate-400'}`}>
+              {size === 58 ? '32 karakter' : '48 karakter'}
+            </p>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function EmptyDeviceList({ scanning }: { scanning: boolean }) {
+  return (
+    <div className="p-6 text-center">
+      <div className="w-14 h-14 bg-slate-100 rounded-2xl flex items-center justify-center mx-auto mb-3">
+        {scanning
+          ? <Bluetooth size={24} className="text-blue-400 animate-pulse"/>
+          : <BluetoothOff size={24} className="text-slate-300"/>
+        }
+      </div>
+      <p className="text-slate-400 text-sm font-bold mb-1">
+        {scanning ? 'Mencari perangkat...' : 'Belum ada perangkat'}
+      </p>
+      <p className="text-slate-300 text-xs">
+        {scanning ? 'Mohon tunggu sebentar' : 'Tap "Scan" untuk mencari printer yang dipasangkan'}
+      </p>
+    </div>
+  );
+}
+
+interface DeviceRowProps {
+  device: BTPrinterDevice;
+  isConnected: boolean;
+  isConnecting: boolean;
+  onConnect: (device: BTPrinterDevice) => void;
+}
+
+function DeviceRow({ device, isConnected, isConnecting, onConnect }: DeviceRowProps) {
+  return (
+    <button type="button"
+      onClick={() => !isConnected && onConnect(device)}
+      disabled={isConnecting}
+      className={`w-full flex items-center gap-3 px-4 py-3.5 border-b border-slate-50 last:border-0 active:bg-slate-50 transition-colors text-left ${
+        isConnected ? 'bg-green-50' : ''
+      }`}>
+      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+        isConnected ? 'bg-green-100' : 'bg-slate-100'
+      }`}>
+        {isConnected
+          ? <CheckCircle size={20} className="text-green-500"/>
+          : <Circle size={20} className="text-slate-300"/>
+        }
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className={`font-bold text-sm truncate ${isConnected ? 'text-green-700' : 'text-slate-700'}`}>
+          {device.name}
+        </p>
+        <p className="text-xs text-slate-400 font-mono">{device.address}</p>
+      </div>
+      {isConnected && (
+        <span className="text-[10px] font-black text-green-600 bg-green-100 px-2 py-1 rounded-lg shrink-0">
+          TERHUBUNG
+        </span>
+      )}
+    </button>
+  );
+}
+
 export default function PrinterSettings({ toast }: Props) {
   const [devices,           setDevices]           = useState<BTPrinterDevice[]>([],   );
   const [allDevices,        setAllDevices]         = useState<BTPrinterDevice[]>([],   );
@@ -135,6 +224,7 @@ export default function PrinterSettings({ toast }: Props) {
   };
 
   const displayedDevices = showAll ? allDevices : devices;
+  const connStyle = CONN_STATUS_STYLES[connStatus];
 
   return (
     <div className="space-y-4">
@@ -150,31 +240,13 @@ export default function PrinterSettings({ toast }: Props) {
       </div>
 
       {/* Status koneksi */}
-      <div className={`rounded-2xl p-4 border-2 ${
-        connStatus === 'connected'   ? 'bg-green-50  border-green-200' :
-        connStatus === 'connecting'  ? 'bg-blue-50   border-blue-200'  :
-        connStatus === 'error'       ? 'bg-red-50    border-red-200'   :
-        'bg-slate-50 border-slate-200'
-      }`}>
+      <div className={`rounded-2xl p-4 border-2 ${connStyle.card}`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className={`w-3 h-3 rounded-full ${
-              connStatus === 'connected'  ? 'bg-green-500 animate-pulse' :
-              connStatus === 'connecting' ? 'bg-blue-500 animate-pulse'  :
-              connStatus === 'error'      ? 'bg-red-500'                 :
-              'bg-slate-300'
-            }`} />
+            <div className={`w-3 h-3 rounded-full ${connStyle.dot}`} />
             <div>
-              <p className={`font-bold text-sm ${
-                connStatus === 'connected'  ? 'text-green-700' :
-                connStatus === 'connecting' ? 'text-blue-700'  :
-                connStatus === 'error'      ? 'text-red-700'   :
-                'text-slate-500'
-              }`}>
-                {connStatus === 'connected'  ? `Terhubung` :
-                 connStatus === 'connecting' ? 'Menghubungkan...' :
-                 connStatus === 'error'      ? 'Gagal terhubung' :
-                 'Tidak terhubung'}
+              <p className={`font-bold text-sm ${connStyle.title}`}>
+                {connStyle.label}
               </p>
               {connectedPrinter && (
                 <p className="text-xs text-slate-500 font-mono">{connectedPrinter.name}</p>
@@ -220,24 +292,7 @@ export default function PrinterSettings({ toast }: Props) {
       )}
 
       {/* Paper size selector */}
-      <div className="bg-white rounded-2xl border border-slate-100 p-4">
-        <p className="text-xs font-black text-slate-400 mb-3">Ukuran kertas</p>
-        <div className="flex gap-3">
-          {([58, 80] as const).map(size => (
-            <button type="button" key={size} onClick={() => handlePaperSize(size)}
-              className={`flex-1 py-3 rounded-xl text-sm font-bold border-2 transition-all active:scale-95 ${
-                paperSize === size
-                  ? 'bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-200'
-                  : 'bg-white text-slate-600 border-slate-200'
-              }`}>
-              {size}mm
-              <p className={`text-[10px] font-normal mt-0.5 ${paperSize === size ? 'text-blue-100' : 'text-slate-400'}`}>
-                {size === 58 ? '32 karakter' : '48 karakter'}
-              </p>
-            </button>
-          ))}
-        </div>
-      </div>
+      <PaperSizePicker paperSize={paperSize} onSelect={handlePaperSize} />
 
       {/* Scan & daftar device */}
       <div className="bg-white rounded-2xl border border-slate-100 overflow-hidden">
@@ -251,54 +306,18 @@ export default function PrinterSettings({ toast }: Props) {
         </div>
 
         {displayedDevices.length === 0 ? (
-          <div className="p-6 text-center">
-            <div className="w-14 h-14 bg-slate-100 rounded-2xl flex items-center justify-center mx-auto mb-3">
-              {scanning
-                ? <Bluetooth size={24} className="text-blue-400 animate-pulse"/>
-                : <BluetoothOff size={24} className="text-slate-300"/>
-              }
-            </div>
-            <p className="text-slate-400 text-sm font-bold mb-1">
-              {scanning ? 'Mencari perangkat...' : 'Belum ada perangkat'}
-            </p>
-            <p className="text-slate-300 text-xs">
-              {scanning ? 'Mohon tunggu sebentar' : 'Tap "Scan" untuk mencari printer yang dipasangkan'}
-            </p>
-          </div>
+          <EmptyDeviceList scanning={scanning} />
         ) : (
           <div>
-            {displayedDevices.map((device) => {
-              const isConnected = connectedPrinter?.address === device.address && connStatus === 'connected';
-              const isConnecting = connStatus === 'connecting';
-              return (
-                <button type="button" key={device.address}
-                  onClick={() => !isConnected && handleConnect(device)}
-                  disabled={isConnecting}
-                  className={`w-full flex items-center gap-3 px-4 py-3.5 border-b border-slate-50 last:border-0 active:bg-slate-50 transition-colors text-left ${
-                    isConnected ? 'bg-green-50' : ''
-                  }`}>
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                    isConnected ? 'bg-green-100' : 'bg-slate-100'
-                  }`}>
-                    {isConnected
-                      ? <CheckCircle size={20} className="text-green-500"/>
-                      : <Circle size={20} className="text-slate-300"/>
-                    }
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className={`font-bold text-sm truncate ${isConnected ? 'text-green-700' : 'text-slate-700'}`}>
-                      {device.name}
-                    </p>
-                    <p className="text-xs text-slate-400 font-mono">{device.address}</p>
-                  </div>
-                  {isConnected && (
-                    <span className="text-[10px] font-black text-green-600 bg-green-100 px-2 py-1 rounded-lg shrink-0">
-                      TERHUBUNG
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            {displayedDevices.map((device) => (
+              <DeviceRow
+                key={device.address}
+                device={device}
+                isConnected={connectedPrinter?.address === device.address && connStatus === 'connected'}
+                isConnecting={connStatus === 'connecting'}
+                onConnect={handleConnect}
+              />
+            ))}
           </div>
         )}
 

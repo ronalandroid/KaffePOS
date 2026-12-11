@@ -191,7 +191,7 @@ export default function UpgradeModal({
                     <button type="button"
                       key={cycle}
                       onClick={() => setBillingCycle(cycle)}
-                      className={`h-10 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+                      className={`h-10 rounded-xl text-xs font-black uppercase tracking-widest transition-[color,background-color,box-shadow] ${
                         billingCycle === cycle
                           ? 'bg-orange-600 text-white shadow-sm'
                           : 'text-slate-500 hover:bg-orange-50 hover:text-orange-700'
@@ -240,13 +240,13 @@ export default function UpgradeModal({
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <button type="button"
                 onClick={close}
-                className="h-12 rounded-2xl border-2 border-slate-100 bg-white px-5 text-sm font-bold text-slate-500 transition-all active:scale-[0.98] hover:bg-slate-50"
+                className="h-12 rounded-2xl border-2 border-slate-100 bg-white px-5 text-sm font-bold text-slate-500 transition-[background-color,transform] motion-reduce:transition-none active:scale-[0.98] hover:bg-slate-50"
               >
                 Nanti Saja
               </button>
               <button type="button"
                 onClick={handlePrimaryAction}
-                className="kaffe-gradient-cta group flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl px-6 text-sm font-black transition-all active:scale-[0.98]"
+                className="kaffe-gradient-cta group flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl px-6 text-sm font-black transition-[box-shadow,filter,transform] motion-reduce:transition-none active:scale-[0.98]"
               >
                 {isOwner ? (
                   <>
