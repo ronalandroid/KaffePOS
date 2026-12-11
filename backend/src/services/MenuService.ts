@@ -9,6 +9,7 @@ import {
 } from '../core';
 import { cache, cacheTtl } from '../lib/cache';
 import { prepareMenuItemPatchPayload } from '../lib/menuRecipePayload';
+import { resolveReplayedInsert } from '../lib/idempotentInsert';
 
 export class MenuService {
   static async listMenuItems(storeId: string, userId: string) {
@@ -27,7 +28,7 @@ export class MenuService {
   static async createMenuItem(payload: Record<string, any>, userId: string) {
     const result = await withTransaction(async (client) => {
       await assertStoreOwned(client, payload.store_id, userId);
-      return client.query(
+      const inserted = await client.query(
         `
           insert into public.menu_items (
             id, store_id, name, price, category, image_url, description, is_available, sort_order, recipe, variants, modifiers
@@ -35,6 +36,7 @@ export class MenuService {
             coalesce($1, gen_random_uuid()),
             $2, $3, $4, $5, $6, $7, coalesce($8, true), coalesce($9, 0), coalesce($10, '[]'::jsonb), coalesce($11, '[]'::jsonb), coalesce($12, '[]'::jsonb)
           )
+          on conflict (id) do nothing
           returning ${menuColumns}
         `,
         [
@@ -52,9 +54,18 @@ export class MenuService {
           JSON.stringify(payload.modifiers ?? []),
         ],
       );
+      if (inserted.rows[0]) return inserted.rows[0];
+      // Offline replay of a create that was already stored.
+      return resolveReplayedInsert(client, {
+        table: 'menu_items',
+        columns: menuColumns,
+        id: payload.id,
+        storeId: payload.store_id,
+        expected: { name: payload.name, category: payload.category },
+      });
     });
     cache.delete(`menu-items:${payload.store_id}`);
-    return result.rows[0];
+    return result;
   }
 
   static async updateMenuItem(itemId: string, body: Record<string, unknown>, userId: string) {
