@@ -3,7 +3,7 @@
  
  
  
-import { memo, useState, useMemo, useRef, useEffect } from 'react';
+import { memo, useState, useMemo, useRef, useEffect, useId } from 'react';
 import { Plus, Archive, X, AlertTriangle, Search, RefreshCw, ChefHat, Calculator, Upload, CheckCircle2, FileSpreadsheet, Truck } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import { createPurchaseOrder, getPurchaseOrders, receivePurchaseOrder } from '@/lib/backendApi';
@@ -46,6 +46,192 @@ const WAREHOUSE_SECTION_ITEMS = [
   { id: 'import', label: 'Impor Bulk', icon: Upload },
 ] as const;
 
+type InventoryFormModalProps = {
+  form: WarehouseForm;
+  setForm: React.Dispatch<React.SetStateAction<WarehouseForm>>;
+  saving: boolean;
+  onSubmit: (e: React.FormEvent) => void;
+  onClose: () => void;
+};
+
+function InventoryFormModal({ form, setForm, saving, onSubmit, onClose }: InventoryFormModalProps) {
+  const baseId = useId();
+  const ids = {
+    name: `${baseId}-name`,
+    qty: `${baseId}-qty`,
+    unit: `${baseId}-unit`,
+    cost: `${baseId}-cost`,
+    minStock: `${baseId}-min-stock`,
+  };
+  return (
+    <div 
+      className="modal-overlay"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="modal-content bg-white p-6 shadow-xl">
+        <div className="flex items-center justify-between mb-6">
+          <h3 className="font-black text-xl text-slate-900 tracking-tight">
+            {form.type==='new'?'Bahan Baru':form.type==='edit'?'Edit Bahan':'Restock Bahan'}
+          </h3>
+          <button type="button" 
+            onClick={onClose}
+            aria-label="Tutup modal"
+            className="w-10 h-10 rounded-full bg-slate-50 flex items-center justify-center text-slate-400 active:bg-slate-100"
+          >
+            <X size={20}/>
+          </button>
+        </div>
+        <form onSubmit={onSubmit} className="space-y-3">
+          {form.type!=='restock' ? (
+            <div className="space-y-1.5">
+              <label htmlFor={ids.name} className="text-[13px] font-bold text-slate-700 pl-0.5">Nama Bahan *</label>
+              <input id={ids.name} value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))}
+                placeholder="Biji Kopi Arabica"
+                className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]" />
+            </div>
+          ) : (
+            <div className="bg-orange-50 border border-orange-200 rounded-xl p-3">
+              <p className="font-bold text-orange-700">{form.name}</p>
+              <p className="text-orange-500 text-xs">Menambah stok yang sudah ada tanpa memotong saldo buka kasir</p>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label htmlFor={ids.qty} className="text-[13px] font-bold text-slate-700 pl-0.5">
+                {form.type==='new'?'Stok Awal':form.type==='edit'?'Jumlah Stok':'Jumlah Restock'} *
+              </label>
+              <input id={ids.qty} type="number" value={form.qty} onChange={e=>setForm(f=>({...f,qty:e.target.value}))}
+                placeholder="0" step="0.1"
+                className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]" />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={ids.unit} className="text-[13px] font-bold text-slate-700 pl-0.5">Satuan</label>
+              <select id={ids.unit} value={form.unit} onChange={e=>setForm(f=>({...f,unit:e.target.value}))}
+                className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow] appearance-none">
+                {['gr','kg','ml','L','pcs','btl','bks','lbr','sachet'].map(u=><option key={u}>{u}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor={ids.cost} className="text-[13px] font-bold text-slate-700 pl-0.5">Total Biaya Beli (Rp)</label>
+            <input id={ids.cost} type="number" value={form.cost} onChange={e=>setForm(f=>({...f,cost:e.target.value}))}
+              placeholder="0"
+              className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]" />
+            <p className="text-[11px] text-slate-400 pl-0.5 font-medium">
+              {form.qty && form.cost
+                ? `HPP per ${form.unit}: ${fRp(parseInt(form.cost)/(parseFloat(form.qty)||1))}`
+                : 'Isi untuk hitung HPP/unit otomatis'}
+            </p>
+          </div>
+          {form.type !== 'restock' && (
+            <div className="space-y-1.5">
+              <label htmlFor={ids.minStock} className="text-[13px] font-bold text-slate-700 pl-0.5">Stok Minimum (Peringatan)</label>
+              <input id={ids.minStock} type="number" value={form.minStock} onChange={e=>setForm(f=>({...f,minStock:e.target.value}))}
+                placeholder="5"
+                className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]" />
+              <p className="text-[11px] text-slate-400 pl-0.5 font-medium">Peringatan muncul saat stok ≤ nilai ini</p>
+            </div>
+          )}
+          <button 
+            type="submit" 
+            disabled={saving}
+            className="kaffe-gradient-cta w-full h-14 rounded-2xl text-[19px] font-extrabold disabled:opacity-50 flex items-center justify-center gap-3"
+          >
+            {saving&&<div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"/>}
+            {saving?'Menyimpan...':'Simpan Perubahan'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+type OpnameForm = { countedStock: string; reason: string; note: string };
+type OpnameModalProps = {
+  target: InventoryItem;
+  form: OpnameForm;
+  setForm: React.Dispatch<React.SetStateAction<OpnameForm>>;
+  saving: boolean;
+  onSubmit: (e: React.FormEvent) => void;
+  onClose: () => void;
+};
+
+function OpnameModal({ target, form, setForm, saving, onSubmit, onClose }: OpnameModalProps) {
+  const baseId = useId();
+  const ids = {
+    counted: `${baseId}-counted`,
+    reason: `${baseId}-reason`,
+    note: `${baseId}-note`,
+  };
+  return (
+    <div
+      className="modal-overlay"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="modal-content bg-white p-6 shadow-xl">
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h3 className="font-black text-xl text-slate-900 tracking-tight">Opname Stok</h3>
+            <p className="text-xs font-bold text-slate-400 mt-1">{target.name}</p>
+          </div>
+          <button type="button"
+            onClick={onClose}
+            aria-label="Tutup opname"
+            className="w-10 h-10 rounded-full bg-slate-50 flex items-center justify-center text-slate-400 active:bg-slate-100"
+          >
+            <X size={20}/>
+          </button>
+        </div>
+        <form onSubmit={onSubmit} className="space-y-3">
+          <div className="rounded-2xl bg-slate-50 border border-slate-100 p-3">
+            <p className="text-[12px] font-semibold text-slate-500">Stok sistem sekarang</p>
+            <p className="text-lg font-black text-slate-900 mt-1">{target.stock.toLocaleString('id-ID')} {target.unit}</p>
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor={ids.counted} className="text-[13px] font-bold text-slate-700 pl-0.5">Stok fisik hasil hitung *</label>
+            <input
+              id={ids.counted}
+              type="number"
+              min="0"
+              step="0.0001"
+              value={form.countedStock}
+              onChange={e=>setForm(f=>({...f,countedStock:e.target.value}))}
+              className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor={ids.reason} className="text-[13px] font-bold text-slate-700 pl-0.5">Alasan *</label>
+            <input
+              id={ids.reason}
+              value={form.reason}
+              onChange={e=>setForm(f=>({...f,reason:e.target.value}))}
+              className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor={ids.note} className="text-[13px] font-bold text-slate-700 pl-0.5">Catatan</label>
+            <textarea
+              id={ids.note}
+              value={form.note}
+              onChange={e=>setForm(f=>({...f,note:e.target.value}))}
+              className="w-full min-h-20 border border-slate-200 rounded-2xl px-4 py-3 text-[14px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-[border-color,box-shadow]"
+              placeholder="Opsional"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={saving}
+            className="kaffe-gradient-cta w-full h-14 rounded-2xl text-[19px] font-extrabold disabled:opacity-50 flex items-center justify-center gap-3"
+          >
+            {saving&&<div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"/>}
+            {saving?'Menyimpan...':'Simpan Opname'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 import type { ToastType } from '@/types';
 type ToastApi = { showToast: (message: string, type?: ToastType) => void };
 
@@ -75,7 +261,13 @@ export default function WarehouseTab({ toast }: { toast: ToastApi }) {
 
   useEffect(() => {
     if (!storeId) return;
-    void getPurchaseOrders(storeId).then((res) => setPurchaseOrders(res.items));
+    let cancelled = false;
+    void getPurchaseOrders(storeId).then((res) => {
+      if (!cancelled) setPurchaseOrders(res.items);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [storeId]);
   const [showModal,    setShowModal]    = useState(false);
   const [form,         setForm]         = useState<WarehouseForm>({ id:'', name:'', qty:'', cost:'', unit:'gr', minStock:'5', type:'new' });
@@ -90,7 +282,7 @@ export default function WarehouseTab({ toast }: { toast: ToastApi }) {
   const [importRows, setImportRows] = useState<BulkImportRow[]>([]);
   const [importing, setImporting] = useState(false);
   const [opnameTarget, setOpnameTarget] = useState<InventoryItem | null>(null);
-  const [opnameForm, setOpnameForm] = useState({ countedStock: '', reason: 'Opname stok fisik', note: '' });
+  const [opnameForm, setOpnameForm] = useState<OpnameForm>({ countedStock: '', reason: 'Opname stok fisik', note: '' });
   const [opnameSaving, setOpnameSaving] = useState(false);
   const saveInFlight = useRef(false);
   const conversionInFlight = useRef(false);
@@ -761,150 +953,24 @@ export default function WarehouseTab({ toast }: { toast: ToastApi }) {
       </div>
 
       {showModal && (
-        <div 
-          className="modal-overlay"
-          onClick={(e) => e.target === e.currentTarget && setShowModal(false)}
-        >
-          <div className="modal-content bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-6">
-              <h3 className="font-black text-xl text-slate-900 tracking-tight">
-                {form.type==='new'?'Bahan Baru':form.type==='edit'?'Edit Bahan':'Restock Bahan'}
-              </h3>
-              <button type="button" 
-                onClick={()=>setShowModal(false)} 
-                aria-label="Tutup modal"
-                className="w-10 h-10 rounded-full bg-slate-50 flex items-center justify-center text-slate-400 active:bg-slate-100"
-              >
-                <X size={20}/>
-              </button>
-            </div>
-            <form onSubmit={handleSave} className="space-y-3">
-              {form.type!=='restock' ? (
-                <div className="space-y-1.5">
-                  <label className="text-[13px] font-bold text-slate-700 pl-0.5">Nama Bahan *</label>
-                  <input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))}
-                    placeholder="Biji Kopi Arabica"
-                    className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all" />
-                </div>
-              ) : (
-                <div className="bg-orange-50 border border-orange-200 rounded-xl p-3">
-                  <p className="font-bold text-orange-700">{form.name}</p>
-                  <p className="text-orange-500 text-xs">Menambah stok yang sudah ada tanpa memotong saldo buka kasir</p>
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-[13px] font-bold text-slate-700 pl-0.5">
-                    {form.type==='new'?'Stok Awal':form.type==='edit'?'Jumlah Stok':'Jumlah Restock'} *
-                  </label>
-                  <input type="number" value={form.qty} onChange={e=>setForm(f=>({...f,qty:e.target.value}))}
-                    placeholder="0" step="0.1"
-                    className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all" />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-[13px] font-bold text-slate-700 pl-0.5">Satuan</label>
-                  <select aria-label="Satuan bahan" value={form.unit} onChange={e=>setForm(f=>({...f,unit:e.target.value}))}
-                    className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all appearance-none">
-                    {['gr','kg','ml','L','pcs','btl','bks','lbr','sachet'].map(u=><option key={u}>{u}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-[13px] font-bold text-slate-700 pl-0.5">Total Biaya Beli (Rp)</label>
-                <input type="number" value={form.cost} onChange={e=>setForm(f=>({...f,cost:e.target.value}))}
-                  placeholder="0"
-                  className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all" />
-                <p className="text-[11px] text-slate-400 pl-0.5 font-medium">
-                  {form.qty && form.cost
-                    ? `HPP per ${form.unit}: ${fRp(parseInt(form.cost)/(parseFloat(form.qty)||1))}`
-                    : 'Isi untuk hitung HPP/unit otomatis'}
-                </p>
-              </div>
-              {form.type !== 'restock' && (
-                <div className="space-y-1.5">
-                  <label className="text-[13px] font-bold text-slate-700 pl-0.5">Stok Minimum (Peringatan)</label>
-                  <input type="number" value={form.minStock} onChange={e=>setForm(f=>({...f,minStock:e.target.value}))}
-                    placeholder="5"
-                    className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all" />
-                  <p className="text-[11px] text-slate-400 pl-0.5 font-medium">Peringatan muncul saat stok ≤ nilai ini</p>
-                </div>
-              )}
-              <button 
-                type="submit" 
-                disabled={saving}
-                className="kaffe-gradient-cta w-full h-14 rounded-2xl text-[19px] font-extrabold disabled:opacity-50 flex items-center justify-center gap-3"
-              >
-                {saving&&<div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"/>}
-                {saving?'Menyimpan...':'Simpan Perubahan'}
-              </button>
-            </form>
-          </div>
-        </div>
+        <InventoryFormModal
+          form={form}
+          setForm={setForm}
+          saving={saving}
+          onSubmit={handleSave}
+          onClose={() => setShowModal(false)}
+        />
       )}
 
       {opnameTarget && (
-        <div
-          className="modal-overlay"
-          onClick={(e) => e.target === e.currentTarget && setOpnameTarget(null)}
-        >
-          <div className="modal-content bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h3 className="font-black text-xl text-slate-900 tracking-tight">Opname Stok</h3>
-                <p className="text-xs font-bold text-slate-400 mt-1">{opnameTarget.name}</p>
-              </div>
-              <button type="button"
-                onClick={()=>setOpnameTarget(null)}
-                aria-label="Tutup opname"
-                className="w-10 h-10 rounded-full bg-slate-50 flex items-center justify-center text-slate-400 active:bg-slate-100"
-              >
-                <X size={20}/>
-              </button>
-            </div>
-            <form onSubmit={handleSaveOpname} className="space-y-3">
-              <div className="rounded-2xl bg-slate-50 border border-slate-100 p-3">
-                <p className="text-[12px] font-semibold text-slate-500">Stok sistem sekarang</p>
-                <p className="text-lg font-black text-slate-900 mt-1">{opnameTarget.stock.toLocaleString('id-ID')} {opnameTarget.unit}</p>
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-[13px] font-bold text-slate-700 pl-0.5">Stok fisik hasil hitung *</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.0001"
-                  value={opnameForm.countedStock}
-                  onChange={e=>setOpnameForm(f=>({...f,countedStock:e.target.value}))}
-                  className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-[13px] font-bold text-slate-700 pl-0.5">Alasan *</label>
-                <input
-                  value={opnameForm.reason}
-                  onChange={e=>setOpnameForm(f=>({...f,reason:e.target.value}))}
-                  className="w-full h-12 border border-slate-200 rounded-2xl px-4 text-[16px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-[13px] font-bold text-slate-700 pl-0.5">Catatan</label>
-                <textarea
-                  value={opnameForm.note}
-                  onChange={e=>setOpnameForm(f=>({...f,note:e.target.value}))}
-                  className="w-full min-h-20 border border-slate-200 rounded-2xl px-4 py-3 text-[14px] focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 bg-white transition-all"
-                  placeholder="Opsional"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={opnameSaving}
-                className="kaffe-gradient-cta w-full h-14 rounded-2xl text-[19px] font-extrabold disabled:opacity-50 flex items-center justify-center gap-3"
-              >
-                {opnameSaving&&<div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"/>}
-                {opnameSaving?'Menyimpan...':'Simpan Opname'}
-              </button>
-            </form>
-          </div>
-        </div>
+        <OpnameModal
+          target={opnameTarget}
+          form={opnameForm}
+          setForm={setOpnameForm}
+          saving={opnameSaving}
+          onSubmit={handleSaveOpname}
+          onClose={() => setOpnameTarget(null)}
+        />
       )}
 
       {/* Konfirmasi hapus bahan baku */}
