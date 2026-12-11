@@ -38,6 +38,20 @@ const subscriptionPaymentModeSchema = z.preprocess((value) => {
   return normalized === '' ? undefined : normalized;
 }, z.enum(['auto', 'manual', 'disabled', 'mayar_sandbox', 'mayar_production']).default('auto'));
 
+/**
+ * On/off flags read leniently: "true", "1", "yes" and "on" (any case, surrounding spaces ignored)
+ * mean on; anything else, including a typo, means off. A malformed flag must not stop the backend
+ * at boot. The parsed value stays the string 'true' | 'false' so existing checks keep working.
+ */
+export function parseEnvFlag(value: unknown): 'true' | 'false' {
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return value === 1 ? 'true' : 'false';
+  if (typeof value !== 'string') return 'false';
+  return ['true', '1', 'yes', 'on'].includes(value.trim().toLowerCase()) ? 'true' : 'false';
+}
+
+const envFlagSchema = z.preprocess(parseEnvFlag, z.enum(['true', 'false']));
+
 export const envSchema = z.object({
   SERVICE_NAME: z.string().trim().default('kaffepos-backend'),
   APP_VERSION: z.string().trim().default('1.0.0'),
@@ -104,7 +118,7 @@ export const envSchema = z.object({
   // POS QRIS (a cafe's customer paying a sale through Mayar). Off by default: every POS QRIS
   // payment would settle into KaffePOS's single Mayar account, not the cafe's. Subscription
   // payments are not affected by this flag.
-  POS_QRIS_ENABLED: z.union([z.literal('true'), z.literal('false')]).optional().default('false'),
+  POS_QRIS_ENABLED: envFlagSchema,
   SUBSCRIPTION_PAYMENT_MODE: subscriptionPaymentModeSchema,
   AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
   AUTH_LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
@@ -122,7 +136,7 @@ export const envSchema = z.object({
   STAGING_REPAIR_TOKEN: z.string().trim().optional(),
   // The staging smoke-data repair endpoint resets passwords, so it only exists when this is
   // explicitly 'true' on a disposable staging deployment. Never set it on the live API.
-  STAGING_REPAIR_ENABLED: z.union([z.literal('true'), z.literal('false')]).optional().default('false'),
+  STAGING_REPAIR_ENABLED: envFlagSchema,
   SENTRY_DSN: z.string().trim().optional(),
   SENTRY_ENVIRONMENT: z.string().trim().optional(),
   SENTRY_TRACES_SAMPLE_RATE: z.string().trim().optional(),
