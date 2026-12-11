@@ -1,4 +1,4 @@
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 WORKDIR /app
 ENV NODE_ENV=development
 
@@ -10,7 +10,7 @@ COPY src ./src
 RUN npm run build \
   && node -e "const fs=require('fs'); const m=fs.readFileSync('dist/payments/providers/mayar.provider.js','utf8'); if(!m.includes('MayarPaymentProvider') || !m.includes('/hl/v2')) { console.error('Mayar provider build output is stale.'); process.exit(1); }"
 
-FROM node:20-alpine AS runtime
+FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 
