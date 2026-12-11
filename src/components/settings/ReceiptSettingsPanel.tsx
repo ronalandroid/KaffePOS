@@ -12,6 +12,32 @@ import {
 
 const formatPreviewCurrency = (n: number) => formatReceiptCurrency(n);
 
+type ReceiptPreviewSettings = ReturnType<typeof getReceiptSettings>;
+
+function ReceiptPreviewHeader({ settings, fs }: { settings: ReceiptPreviewSettings; fs: number }) {
+  return (
+    <>
+      {settings.show_logo_on_receipt&&settings.logo_url&&<div style={{textAlign:settings.logo_position||'center',marginBottom:4}}><img src={settings.logo_url} alt="" style={{height:settings.logo_size||40,display:'inline-block',objectFit:'contain'}}/></div>}
+      <div style={{textAlign:'center',fontWeight:'bold',fontSize:fs+3}}>{settings.store_name||'Nama Toko'}</div>
+      {settings.tagline&&<div style={{textAlign:'center',fontSize:fs-0.5,color:'#64748b'}}>{settings.tagline}</div>}
+      {settings.receipt_show_address&&settings.address&&<div style={{textAlign:'center',fontSize:fs-1,color:'#64748b'}}>{settings.address}</div>}
+      {settings.receipt_show_whatsapp&&settings.whatsapp&&<div style={{textAlign:'center',fontSize:fs-1,color:'#64748b'}}>WA: {settings.whatsapp}</div>}
+      {settings.receipt_header&&<div style={{textAlign:'center',fontSize:fs-0.5}}>{settings.receipt_header}</div>}
+    </>
+  );
+}
+
+function ReceiptPreviewFooter({ settings, fs }: { settings: ReceiptPreviewSettings; fs: number }) {
+  return (
+    <>
+      <div style={{textAlign:'center',fontWeight:'bold'}}>{settings.receipt_footer||'Terima kasih!'}</div>
+      {settings.receipt_custom_line1&&<div style={{textAlign:'center',fontSize:fs-0.5,color:'#64748b'}}>{settings.receipt_custom_line1}</div>}
+      {settings.receipt_custom_line2&&<div style={{textAlign:'center',fontSize:fs-0.5,color:'#64748b'}}>{settings.receipt_custom_line2}</div>}
+      <div style={{textAlign:'center',fontSize:fs-2,color:'#cbd5e1',marginTop:4}}>** {settings.paper_width||'58mm'} **</div>
+    </>
+  );
+}
+
 function ReceiptPreview({ s }: { s:any }) {
   const settings = getReceiptSettings(s);
   const dc = getReceiptDividerChar(settings.receipt_divider);
@@ -22,12 +48,7 @@ function ReceiptPreview({ s }: { s:any }) {
   return (
     <div className="flex justify-center overflow-x-auto pb-2">
       <div style={{width:W,fontFamily:"'Courier New',monospace",fontSize:fs,background:'#fff',border:'1px solid #e2e8f0',borderRadius:8,padding:'10px 8px',lineHeight:1.6,color:'#1e293b',minWidth:W}}>
-        {settings.show_logo_on_receipt&&settings.logo_url&&<div style={{textAlign:settings.logo_position||'center',marginBottom:4}}><img src={settings.logo_url} alt="" style={{height:settings.logo_size||40,display:'inline-block',objectFit:'contain'}}/></div>}
-        <div style={{textAlign:'center',fontWeight:'bold',fontSize:fs+3}}>{settings.store_name||'Nama Toko'}</div>
-        {settings.tagline&&<div style={{textAlign:'center',fontSize:fs-0.5,color:'#64748b'}}>{settings.tagline}</div>}
-        {settings.receipt_show_address&&settings.address&&<div style={{textAlign:'center',fontSize:fs-1,color:'#64748b'}}>{settings.address}</div>}
-        {settings.receipt_show_whatsapp&&settings.whatsapp&&<div style={{textAlign:'center',fontSize:fs-1,color:'#64748b'}}>WA: {settings.whatsapp}</div>}
-        {settings.receipt_header&&<div style={{textAlign:'center',fontSize:fs-0.5}}>{settings.receipt_header}</div>}
+        <ReceiptPreviewHeader settings={settings} fs={fs} />
         <div style={{color:'#94a3b8',margin:'4px 0'}}>{div}</div>
         {settings.receipt_show_trx_id&&<div style={{fontSize:fs-1,color:'#64748b'}}>No: TRX-20250301-001</div>}
         <div style={{fontSize:fs-1,color:'#64748b'}}>Tgl: {new Date().toLocaleString('id-ID',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'})}</div>
@@ -43,10 +64,7 @@ function ReceiptPreview({ s }: { s:any }) {
         <div style={{display:'flex',justifyContent:'space-between'}}><span>Bayar (Tunai)</span><span>{formatPreviewCurrency(70000)}</span></div>
         <div style={{display:'flex',justifyContent:'space-between',fontWeight:'bold'}}><span>Kembali</span><span>{formatPreviewCurrency(70000-68000-tax)}</span></div>
         <div style={{color:'#94a3b8',margin:'4px 0'}}>{div}</div>
-        <div style={{textAlign:'center',fontWeight:'bold'}}>{settings.receipt_footer||'Terima kasih!'}</div>
-        {settings.receipt_custom_line1&&<div style={{textAlign:'center',fontSize:fs-0.5,color:'#64748b'}}>{settings.receipt_custom_line1}</div>}
-        {settings.receipt_custom_line2&&<div style={{textAlign:'center',fontSize:fs-0.5,color:'#64748b'}}>{settings.receipt_custom_line2}</div>}
-        <div style={{textAlign:'center',fontSize:fs-2,color:'#cbd5e1',marginTop:4}}>** {settings.paper_width||'58mm'} **</div>
+        <ReceiptPreviewFooter settings={settings} fs={fs} />
       </div>
     </div>
   );

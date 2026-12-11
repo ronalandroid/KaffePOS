@@ -80,6 +80,111 @@ function getPaymentStatusLabel(status: string | null | undefined) {
   return status || '-';
 }
 
+function getPrimaryCtaLabel({ isTrial, isActivePaid, isExpired, isCancelled }: { isTrial: boolean; isActivePaid: boolean; isExpired: boolean; isCancelled: boolean }) {
+  if (isTrial) return 'Upgrade ke Signature';
+  if (isActivePaid) return 'Perpanjang Langganan';
+  if (isExpired || isCancelled) return 'Aktifkan Kembali';
+  return 'Langganan Sekarang';
+}
+
+function getSubscriptionStatusLabel({ hasPendingPayment, isTrial, isActivePaid, isExpired, isCancelled }: { hasPendingPayment: boolean; isTrial: boolean; isActivePaid: boolean; isExpired: boolean; isCancelled: boolean }) {
+  if (hasPendingPayment) return 'Menunggu Pembayaran';
+  if (isTrial) return 'Trial Signature Aktif';
+  if (isActivePaid) return 'Langganan Aktif';
+  if (isExpired) return 'Masa Aktif Habis';
+  if (isCancelled) return 'Lisensi Dibatalkan';
+  return 'Paket Gratis';
+}
+
+function PendingPaymentNotice({ payment }: { payment: PendingPaymentRow }) {
+  return (
+    <div className="flex items-start gap-4 rounded-3xl border border-amber-100 bg-amber-50 p-5 animate-in fade-in duration-300">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-200/50 text-amber-600">
+        <Clock3 size={20} className="animate-pulse" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-black text-amber-900">Transaksi Mayar Sedang Diverifikasi</p>
+        <p className="mt-1 break-words text-xs font-medium text-amber-700 leading-relaxed">
+          Kami sedang menunggu konfirmasi pembayaran untuk paket {getPlanDefinition(payment.plan).name} ({BILLING_CYCLE_LABELS[(payment.billing_cycle as BillingCycle) || 'monthly']}) sebesar {formatRupiah(payment.amount)}.
+        </p>
+        <p className="mt-2 text-xs font-bold text-amber-800">
+          <span>Lisensi belum aktif sampai pembayaran sukses.</span>
+          <span className="block mt-1">Status pembayaran sedang diverifikasi otomatis oleh callback aman Mayar. Anda dapat merefresh halaman jika pembayaran sudah diselesaikan.</span>
+        </p>
+        {payment.redirect_url && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            <a
+              href={payment.redirect_url}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-amber-700 px-4 text-xs font-black text-white shadow-sm transition-[transform,background-color] motion-reduce:transition-none active:scale-95 hover:bg-amber-800"
+            >
+              Lanjutkan Pembayaran
+              <ExternalLink size={16} />
+            </a>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function FailedPaymentNotice({ payment }: { payment: PendingPaymentRow }) {
+  return (
+    <div className="flex items-start gap-4 rounded-3xl border border-red-100 bg-red-50 p-5 animate-in fade-in duration-300">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-red-200/50 text-red-600">
+        <AlertCircle size={20} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-black text-red-950">Transaksi Terakhir Belum Berhasil</p>
+        <p className="mt-1 break-words text-xs font-medium text-red-900 leading-relaxed">
+          Pembayaran untuk paket {getPlanDefinition(payment.plan).name} sebesar {formatRupiah(payment.amount)} dibatalkan, ditolak, atau telah kedaluwarsa.
+        </p>
+        <p className="mt-2 text-xs font-bold text-red-800">
+          Silakan buat transaksi baru jika Anda ingin mengaktifkan langganan KaffePOS. Hubungi tim dukungan KaffePOS jika Anda mengalami kendala pembayaran.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function PaymentHistoryList({ entries }: { entries: PaymentHistoryRow[] }) {
+  if (entries.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12 text-slate-300">
+        <History size={24} className="mb-3 opacity-20" />
+        <p className="text-xs font-bold uppercase tracking-widest">Belum ada catatan pembayaran</p>
+      </div>
+    );
+  }
+  return (
+    <>
+      {entries.map((entry) => {
+        const plan = getPlanDefinition(entry.plan);
+        return (
+          <div key={entry.id} className="group flex min-w-0 flex-col gap-3 rounded-2xl border border-slate-50 bg-slate-50/50 p-4 transition-[background-color,border-color,box-shadow] hover:bg-white hover:border-slate-200 hover:shadow-sm sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-4">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white shadow-sm border border-slate-100">
+                <CreditCard size={20} className="text-slate-400" />
+              </div>
+              <div className="min-w-0">
+                <p className="truncate font-black text-slate-800 text-sm">{plan.name}</p>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">
+                  {formatDateId(entry.paid_at)} · {BILLING_CYCLE_LABELS[(entry.billing_cycle as BillingCycle) || 'monthly']}
+                </p>
+              </div>
+            </div>
+            <div className="shrink-0 text-left sm:text-right">
+              <p className="font-black text-slate-900 text-sm">{formatRupiah(entry.amount)}</p>
+              <p className="text-[9px] font-black uppercase tracking-widest text-emerald-600">
+                {getPaymentStatusLabel(entry.status)}
+              </p>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 export default function SubscriptionSection({ isPro, profile, toast, onRefreshStatus }: SubscriptionSectionProps) {
   const navigate = useNavigate();
   const auth = useAuth() as ReturnType<typeof useAuth> & { subscriptionAccess?: SubscriptionAccess };
@@ -185,19 +290,15 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
   const onlinePaymentAvailable = paymentConfig?.onlinePaymentAvailable === true;
   const paymentModeMessage = paymentConfig?.message || 'Pembayaran online belum dibuka. Aktivasi sementara dibantu admin.';
 
-  const primaryCta = isTrial ? 'Upgrade ke Signature' : isActivePaid ? 'Perpanjang Langganan' : isExpired || isCancelled ? 'Aktifkan Kembali' : 'Langganan Sekarang';
+  const primaryCta = getPrimaryCtaLabel({ isTrial, isActivePaid, isExpired, isCancelled });
 
-  const statusLabel = activePendingPayment
-    ? 'Menunggu Pembayaran'
-    : isTrial
-      ? 'Trial Signature Aktif'
-      : isActivePaid
-      ? 'Langganan Aktif'
-      : isExpired
-        ? 'Masa Aktif Habis'
-        : isCancelled
-          ? 'Lisensi Dibatalkan'
-          : 'Paket Gratis';
+  const statusLabel = getSubscriptionStatusLabel({
+    hasPendingPayment: Boolean(activePendingPayment),
+    isTrial,
+    isActivePaid,
+    isExpired,
+    isCancelled,
+  });
 
   const openCheckout = (plan?: PaidPlan, cycle?: PaidCycle) => {
     if (!onlinePaymentAvailable) {
@@ -289,7 +390,7 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
             {expiryDate && (
               <div className="mt-3 overflow-hidden rounded-full bg-orange-100 h-1.5">
                 <div
-                  className={`h-full rounded-full transition-all duration-1000 ${expiringSoon ? 'bg-orange-500' : 'bg-emerald-500'}`}
+                  className={`h-full rounded-full transition-[width,background-color] duration-1000 motion-reduce:transition-none ${expiringSoon ? 'bg-orange-500' : 'bg-emerald-500'}`}
                   style={{ width: `${Math.max(5, Math.min(100, (daysRemaining || 0) / 30 * 100))}%` }}
                 />
               </div>
@@ -305,13 +406,13 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
         <div className="relative mt-8 flex flex-col gap-3 sm:flex-row">
           <button type="button"
             onClick={() => openCheckout()}
-            className="kaffe-gradient-cta group inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl px-6 text-sm font-black transition-all active:scale-95"
+            className="kaffe-gradient-cta group inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl px-6 text-sm font-black transition-[transform,box-shadow,filter] motion-reduce:transition-none active:scale-95"
           >
             {primaryCta}
           </button>
           <button type="button"
             onClick={handleRefresh}
-            className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border border-orange-100 bg-white px-6 text-sm font-black text-slate-800 shadow-sm transition-all active:scale-95 hover:border-orange-200 hover:text-orange-700"
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border border-orange-100 bg-white px-6 text-sm font-black text-slate-800 shadow-sm transition-[transform,border-color,color] motion-reduce:transition-none active:scale-95 hover:border-orange-200 hover:text-orange-700"
           >
             <RefreshCw size={20} className={refreshing ? 'animate-spin' : ''} />
             {refreshing ? 'Sinkron...' : 'Refresh Status'}
@@ -322,51 +423,9 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
       {/* ── ALERTS & NOTICES ── */}
       {(expiringSoon || activePendingPayment || failedPayment || !onlinePaymentAvailable) && (
         <div className="space-y-3">
-          {activePendingPayment && (
-            <div className="flex items-start gap-4 rounded-3xl border border-amber-100 bg-amber-50 p-5 animate-in fade-in duration-300">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-200/50 text-amber-600">
-                <Clock3 size={20} className="animate-pulse" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-black text-amber-900">Transaksi Mayar Sedang Diverifikasi</p>
-                <p className="mt-1 break-words text-xs font-medium text-amber-700 leading-relaxed">
-                  Kami sedang menunggu konfirmasi pembayaran untuk paket {getPlanDefinition(activePendingPayment.plan).name} ({BILLING_CYCLE_LABELS[(activePendingPayment.billing_cycle as BillingCycle) || 'monthly']}) sebesar {formatRupiah(activePendingPayment.amount)}.
-                </p>
-                <p className="mt-2 text-xs font-bold text-amber-800">
-                  <span>Lisensi belum aktif sampai pembayaran sukses.</span>
-                  <span className="block mt-1">Status pembayaran sedang diverifikasi otomatis oleh callback aman Mayar. Anda dapat merefresh halaman jika pembayaran sudah diselesaikan.</span>
-                </p>
-                {activePendingPayment.redirect_url && (
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <a
-                      href={activePendingPayment.redirect_url}
-                      className="inline-flex h-10 items-center gap-2 rounded-xl bg-amber-700 px-4 text-xs font-black text-white shadow-sm transition-all active:scale-95 hover:bg-amber-800"
-                    >
-                      Lanjutkan Pembayaran
-                      <ExternalLink size={16} />
-                    </a>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+          {activePendingPayment && <PendingPaymentNotice payment={activePendingPayment} />}
 
-          {failedPayment && (
-            <div className="flex items-start gap-4 rounded-3xl border border-red-100 bg-red-50 p-5 animate-in fade-in duration-300">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-red-200/50 text-red-600">
-                <AlertCircle size={20} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-black text-red-950">Transaksi Terakhir Belum Berhasil</p>
-                <p className="mt-1 break-words text-xs font-medium text-red-900 leading-relaxed">
-                  Pembayaran untuk paket {getPlanDefinition(failedPayment.plan).name} sebesar {formatRupiah(failedPayment.amount)} dibatalkan, ditolak, atau telah kedaluwarsa.
-                </p>
-                <p className="mt-2 text-xs font-bold text-red-800">
-                  Silakan buat transaksi baru jika Anda ingin mengaktifkan langganan KaffePOS. Hubungi tim dukungan KaffePOS jika Anda mengalami kendala pembayaran.
-                </p>
-              </div>
-            </div>
-          )}
+          {failedPayment && <FailedPaymentNotice payment={failedPayment} />}
 
           {expiringSoon && (
             <div className="flex items-center gap-4 rounded-3xl border border-orange-100 bg-orange-50 p-5">
@@ -411,7 +470,7 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
       <div className="flex flex-col gap-3 sm:flex-row">
         <button type="button"
           onClick={() => setShowHistory((v) => !v)}
-          className="flex h-14 flex-1 items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white px-6 text-sm font-black text-slate-700 shadow-sm transition-all active:scale-95"
+          className="flex h-14 flex-1 items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white px-6 text-sm font-black text-slate-700 shadow-sm transition-transform motion-reduce:transition-none active:scale-95"
         >
           <History size={20} />
           {showHistory ? 'Tutup Riwayat' : 'Lihat Riwayat Pembayaran'}
@@ -419,7 +478,7 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
         {isAdminEmail(profile?.email) && (
           <button type="button"
             onClick={() => navigate('/admin')}
-            className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-slate-100 px-6 text-xs font-bold text-slate-500 transition-all active:scale-95"
+            className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-slate-100 px-6 text-xs font-bold text-slate-500 transition-transform motion-reduce:transition-none active:scale-95"
           >
             <Shield size={16} />
             Internal Admin
@@ -438,37 +497,7 @@ export default function SubscriptionSection({ isPro, profile, toast, onRefreshSt
           </div>
 
           <div className="space-y-3">
-            {paidHistory.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-slate-300">
-                <History size={24} className="mb-3 opacity-20" />
-                <p className="text-xs font-bold uppercase tracking-widest">Belum ada catatan pembayaran</p>
-              </div>
-            ) : (
-              paidHistory.map((entry) => {
-                const plan = getPlanDefinition(entry.plan);
-                return (
-                  <div key={entry.id} className="group flex min-w-0 flex-col gap-3 rounded-2xl border border-slate-50 bg-slate-50/50 p-4 transition-all hover:bg-white hover:border-slate-200 hover:shadow-sm sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex min-w-0 items-center gap-4">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white shadow-sm border border-slate-100">
-                        <CreditCard size={20} className="text-slate-400" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate font-black text-slate-800 text-sm">{plan.name}</p>
-                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">
-                          {formatDateId(entry.paid_at)} · {BILLING_CYCLE_LABELS[(entry.billing_cycle as BillingCycle) || 'monthly']}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-left sm:text-right">
-                      <p className="font-black text-slate-900 text-sm">{formatRupiah(entry.amount)}</p>
-                      <p className="text-[9px] font-black uppercase tracking-widest text-emerald-600">
-                        {getPaymentStatusLabel(entry.status)}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })
-            )}
+            <PaymentHistoryList entries={paidHistory} />
           </div>
         </div>
       )}
