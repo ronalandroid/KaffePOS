@@ -14,9 +14,10 @@ import {
 } from '@/lib/backendApi';
 import type { Expense, InventoryItem, StockUnitConversion } from '@/types';
 import type { AppSlice, InventorySlice } from '../types';
-import { makeClientId, makeClientUuid, persistCache } from '../cache';
+import { makeClientId, persistCache } from '../cache';
 import { markInserted } from '../dedupe';
-import { addPendingWrite } from '../sync';
+import { addPendingWrite, isRetryableSyncError } from '../sync';
+import { clearRestockId, getRestockId } from '../pendingRestock';
 import { initialState } from '../defaults';
 
 export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
@@ -179,6 +180,9 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
         ? { ...i, stock: newStock, cost_per_unit: newCost } : i
       )}));
       persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+      // Same item, qty and cost as a restock whose answer never arrived: send the same
+      // restock_id, so the server skips it if the first attempt was already applied.
+      const restockId = getRestockId(storeId, item.id!, qty, totalCost);
       try {
         // The server adds qty to the stock it holds now, so sales made on other devices
         // since this device loaded inventory are kept. Its row replaces the local guess.
@@ -186,13 +190,17 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
           store_id: storeId,
           qty,
           total_cost: totalCost,
-          restock_id: makeClientUuid(),
+          restock_id: restockId,
         });
+        clearRestockId(storeId, restockId);
         if (saved) {
           set(s => ({ inventory: s.inventory.map(i => i.id === item.id ? { ...i, ...saved } : i) }));
           persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         }
       } catch (error) {
+        // A refusal means the server did not apply it. Only an unanswered request keeps the
+        // id, because that one may have been applied.
+        if (!isRetryableSyncError(error)) clearRestockId(storeId, restockId);
         set(s => ({ inventory: s.inventory.map(i => i.id === item.id ? existing : i) }));
         persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
         throw error;
