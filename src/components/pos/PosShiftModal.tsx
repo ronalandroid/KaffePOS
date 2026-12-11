@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo } from 'react';
 import { X, Wallet, ArrowDownCircle, ArrowUpCircle, CheckCircle2, History } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import { createShiftClosing, getShiftClosings } from '@/lib/backendApi';
-import type { Profile, ShiftClosing } from '@/types';
+import type { CashFlowEntry, CashRegister, Expense, Profile, ShiftClosing, Transaction } from '@/types';
+import { useModalBehavior } from '@/hooks/useModalBehavior';
 import { fRp } from './posHelpers';
 
 type Props = {
@@ -15,6 +16,60 @@ type Props = {
 function errorReason(error: unknown) {
   const message = error instanceof Error ? error.message.trim() : '';
   return message || 'Periksa koneksi lalu coba lagi.';
+}
+
+type ShiftMetricsInput = {
+  transactions: Transaction[];
+  cashFlow: CashFlowEntry[];
+  expenses: Expense[];
+  todayRegister: CashRegister | null;
+  openingCashInput: string;
+  todayString: string;
+};
+
+function computeShiftMetrics({ transactions, cashFlow, expenses, todayRegister, openingCashInput, todayString }: ShiftMetricsInput) {
+  const todayTx = transactions.filter(
+    (tx) => !tx.is_void && new Date(tx.date).toDateString() === todayString,
+  );
+  const cashSales = todayTx
+    .filter((tx) => tx.method === 'Tunai')
+    .reduce((sum, tx) => sum + tx.total, 0);
+  const nonCashSales = todayTx
+    .filter((tx) => tx.method !== 'Tunai')
+    .reduce((sum, tx) => sum + tx.total, 0);
+
+  const todayFlows = cashFlow.filter(
+    (cf) => new Date(cf.date).toDateString() === todayString,
+  );
+  const cashIn = todayFlows
+    .filter((cf) => cf.type === 'in')
+    .reduce((sum, cf) => sum + cf.amount, 0);
+  const cashOutFlow = todayFlows
+    .filter((cf) => cf.type === 'out')
+    .reduce((sum, cf) => sum + cf.amount, 0);
+
+  const todayCashierExpenses = expenses
+    .filter(
+      (ex) =>
+        new Date(ex.date).toDateString() === todayString &&
+        (!ex.source || ex.source === 'cashier'),
+    )
+    .reduce((sum, ex) => sum + ex.amount, 0);
+
+  const openingCash = todayRegister?.amount ?? (parseInt(openingCashInput, 10) || 0);
+  const cashOut = cashOutFlow + todayCashierExpenses;
+  const expectedCash = openingCash + cashSales + cashIn - cashOut;
+
+  return {
+    txCount: todayTx.length,
+    cashSales,
+    nonCashSales,
+    totalSales: cashSales + nonCashSales,
+    cashIn,
+    cashOut,
+    openingCash,
+    expectedCash,
+  };
 }
 
 export default function PosShiftModal({ open, onClose, profile, toast }: Props) {
@@ -53,54 +108,22 @@ export default function PosShiftModal({ open, onClose, profile, toast }: Props) 
   }, [todayRegister]);
 
   useEffect(() => {
-    if (!open || !storeId) return;
-    void getShiftClosings(storeId).then((res) => setShiftHistory(res.items));
+    if (!open || !storeId) return undefined;
+    let cancelled = false;
+    void getShiftClosings(storeId).then((res) => {
+      if (!cancelled) setShiftHistory(res.items);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [open, storeId]);
 
-  const metrics = useMemo(() => {
-    const todayTx = transactions.filter(
-      (tx) => !tx.is_void && new Date(tx.date).toDateString() === todayString,
-    );
-    const cashSales = todayTx
-      .filter((tx) => tx.method === 'Tunai')
-      .reduce((sum, tx) => sum + tx.total, 0);
-    const nonCashSales = todayTx
-      .filter((tx) => tx.method !== 'Tunai')
-      .reduce((sum, tx) => sum + tx.total, 0);
+  const metrics = useMemo(
+    () => computeShiftMetrics({ transactions, cashFlow, expenses, todayRegister, openingCashInput, todayString }),
+    [transactions, cashFlow, expenses, todayRegister, openingCashInput, todayString],
+  );
 
-    const todayFlows = cashFlow.filter(
-      (cf) => new Date(cf.date).toDateString() === todayString,
-    );
-    const cashIn = todayFlows
-      .filter((cf) => cf.type === 'in')
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const cashOutFlow = todayFlows
-      .filter((cf) => cf.type === 'out')
-      .reduce((sum, cf) => sum + cf.amount, 0);
-
-    const todayCashierExpenses = expenses
-      .filter(
-        (ex) =>
-          new Date(ex.date).toDateString() === todayString &&
-          (!ex.source || ex.source === 'cashier'),
-      )
-      .reduce((sum, ex) => sum + ex.amount, 0);
-
-    const openingCash = todayRegister?.amount ?? (parseInt(openingCashInput, 10) || 0);
-    const cashOut = cashOutFlow + todayCashierExpenses;
-    const expectedCash = openingCash + cashSales + cashIn - cashOut;
-
-    return {
-      txCount: todayTx.length,
-      cashSales,
-      nonCashSales,
-      totalSales: cashSales + nonCashSales,
-      cashIn,
-      cashOut,
-      openingCash,
-      expectedCash,
-    };
-  }, [transactions, cashFlow, expenses, todayRegister, openingCashInput, todayString]);
+  const { panelRef, onBackdropClick, dialogProps } = useModalBehavior<HTMLDivElement>({ open, onClose });
 
   if (!open) return null;
 
@@ -195,13 +218,11 @@ export default function PosShiftModal({ open, onClose, profile, toast }: Props) 
   return (
     <div
       className="kaffe-modal-overlay fixed inset-0 z-[75] flex items-end justify-center bg-stone-900/60 backdrop-blur-sm md:items-center"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onClick={onBackdropClick}
     >
       <div
-        role="dialog"
-        aria-modal="true"
+        ref={panelRef}
+        {...dialogProps}
         aria-labelledby="pos-shift-modal-title"
         className="kaffe-panel kaffe-modal-panel flex max-h-[90vh] w-full max-w-[640px] flex-col overflow-hidden rounded-t-[28px] bg-white shadow-2xl md:rounded-[28px]"
       >

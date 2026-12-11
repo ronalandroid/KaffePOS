@@ -7,7 +7,7 @@
 // Dialog saldo kasir harian — VERSI FIXED
 // Fixes: (1) tunggu data cashRegister siap sebelum cek, (2) save non-blocking, (3) offline support
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { Wallet, ChevronRight, Coffee, WifiOff } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import type { ToastType } from '@/types';
@@ -119,6 +119,8 @@ export default function DailyOpeningModal({ cashierName, userId, toast, onDone }
   const [note,   setNote]   = useState('');
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
+  const amountId = useId();
+  const noteId = useId();
 
   const numVal = parseInt(amount.replace(/\D/g, '')) || 0;
 
@@ -229,19 +231,20 @@ export default function DailyOpeningModal({ cashierName, userId, toast, onDone }
               <div className="w-8 h-8 rounded-xl bg-[#FF6A00]/10 flex items-center justify-center text-[#FF6A00]">
                 <Wallet size={16} />
               </div>
-              <p className="font-bold text-slate-800 text-[14px]">Saldo Awal Kasir</p>
+              <label htmlFor={amountId} className="font-bold text-slate-800 text-[14px]">Saldo Awal Kasir</label>
             </div>
 
             {/* Input */}
             <div className="relative">
               <span className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-lg">Rp</span>
               <input
+                id={amountId}
                 type="number" inputMode="numeric"
                 value={amount}
                 onChange={e => setAmount(e.target.value)}
                 placeholder="0"
                 autoFocus
-                className="w-full border-2 border-slate-50 bg-slate-50/50 rounded-2xl pl-12 pr-5 py-4 text-3xl font-extrabold text-slate-800 focus:outline-none focus:border-[#FF6A00]/30 focus:bg-white focus:ring-4 focus:ring-[#FF6A00]/5 text-right transition-all"
+                className="w-full border-2 border-slate-50 bg-slate-50/50 rounded-2xl pl-12 pr-5 py-4 text-3xl font-extrabold text-slate-800 focus:outline-none focus:border-[#FF6A00]/30 focus:bg-white focus:ring-4 focus:ring-[#FF6A00]/5 text-right transition-[border-color,background-color,box-shadow] motion-reduce:transition-none"
               />
             </div>
             {numVal > 0 && <p className="text-center text-[#FF6A00] font-extrabold text-sm">{fRp(numVal)}</p>}
@@ -250,7 +253,7 @@ export default function DailyOpeningModal({ cashierName, userId, toast, onDone }
             <div className="grid grid-cols-3 gap-2">
               {QUICK.map(q => (
                 <button type="button" key={q} onClick={() => setAmount(String(q))}
-                  className={`py-3 rounded-xl text-[12px] font-bold border-2 transition-all active:scale-95
+                  className={`py-3 rounded-xl text-[12px] font-bold border-2 transition-[color,background-color,border-color,transform] motion-reduce:transition-none active:scale-95
                     ${numVal === q ? 'border-[#FF6A00]/50 bg-[#FF6A00]/5 text-[#FF6A00]' : 'border-slate-50 bg-slate-50/50 text-slate-600 hover:border-slate-100 hover:bg-slate-50'}`}>
                   {fRp(q).replace('Rp', '').trim()}
                 </button>
@@ -258,16 +261,20 @@ export default function DailyOpeningModal({ cashierName, userId, toast, onDone }
             </div>
 
             {/* Catatan */}
-            <input
-              value={note} onChange={e => setNote(e.target.value)}
-              placeholder="Catatan (opsional)"
-              className="w-full border border-slate-100 bg-slate-50 rounded-xl px-4 py-3 text-sm font-medium focus:outline-none focus:border-[#FF6A00]/30 focus:bg-white transition-all"
-            />
+            <div>
+              <label htmlFor={noteId} className="text-xs font-bold text-slate-500 mb-1 block">Catatan (opsional)</label>
+              <input
+                id={noteId}
+                value={note} onChange={e => setNote(e.target.value)}
+                placeholder="cth: modal buka toko pagi"
+                className="w-full border border-slate-100 bg-slate-50 rounded-xl px-4 py-3 text-sm font-medium focus:outline-none focus:border-[#FF6A00]/30 focus:bg-white transition-colors motion-reduce:transition-none"
+              />
+            </div>
           </div>
 
           {/* Tombol Simpan */}
           <button type="button" onClick={handleSave} disabled={saving || numVal <= 0}
-            className="w-full py-5 bg-[#FF6A00] text-white font-bold text-[16px] rounded-2xl flex items-center justify-center gap-3 active:scale-95 disabled:opacity-50 transition-all shadow-premium hover:-translate-y-0.5">
+            className="w-full py-5 bg-[#FF6A00] text-white font-bold text-[16px] rounded-2xl flex items-center justify-center gap-3 active:scale-95 disabled:opacity-50 transition-[opacity,transform] motion-reduce:transition-none shadow-premium hover:-translate-y-0.5">
             {saving
               ? <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
               : <><span>{isOnline ? 'Mulai Jualan Sekarang' : 'Simpan Saldo (Offline)'}</span><ChevronRight size={20} /></>

@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { X, Users, ArrowRightLeft, Merge, Trash2, Receipt, Utensils, Plus, Check } from 'lucide-react';
 import type { OpenBill } from '@/types';
+import { useModalBehavior } from '@/hooks/useModalBehavior';
 import { DEFAULT_FLOOR_TABLES, ORDER_TYPE_META, fRp } from './posHelpers';
 
 type Props = {
@@ -55,6 +56,8 @@ export default function PosTableAndBillModal({
     [zoneFilter],
   );
 
+  const { panelRef, onBackdropClick, dialogProps } = useModalBehavior<HTMLDivElement>({ open, onClose });
+
   if (!open) return null;
 
   const occupiedCount = billByTable.size;
@@ -105,13 +108,11 @@ export default function PosTableAndBillModal({
   return (
     <div
       className="kaffe-modal-overlay fixed inset-0 z-[75] flex items-end justify-center bg-stone-900/60 backdrop-blur-sm md:items-center"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onClick={onBackdropClick}
     >
       <div
-        role="dialog"
-        aria-modal="true"
+        ref={panelRef}
+        {...dialogProps}
         aria-labelledby="pos-table-modal-title"
         className="kaffe-panel kaffe-modal-panel flex max-h-[90vh] w-full max-w-[780px] flex-col overflow-hidden rounded-t-[28px] bg-white shadow-2xl md:rounded-[28px]"
       >
