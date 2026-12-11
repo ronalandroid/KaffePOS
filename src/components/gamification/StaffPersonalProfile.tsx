@@ -25,7 +25,7 @@ function ProgressBar({ value }: { value: number }) {
   return (
     <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
       <div
-        className="kaffe-progress-bar h-full rounded-full bg-[#FF6A00] transition-all duration-700 ease-out"
+        className="kaffe-progress-bar h-full rounded-full bg-[#FF6A00] transition-[width] motion-reduce:transition-none duration-700 ease-out"
         style={{ width: `${Math.max(0, Math.min(value, 100))}%` }}
       />
     </div>
@@ -97,7 +97,7 @@ function StatCard({
   sub: string;
 }) {
   return (
-    <div className="kaffe-metric-card p-4 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[var(--brand-panel-shadow-hover)]">
+    <div className="kaffe-metric-card p-4 transition-[transform,box-shadow] motion-reduce:transition-none duration-300 hover:-translate-y-0.5 hover:shadow-[var(--brand-panel-shadow-hover)]">
       <p className="mb-3 min-w-0 text-[12px] font-semibold text-slate-600">{label}</p>
       <p className="font-display text-xl font-extrabold leading-tight text-slate-900">{value}</p>
       <p className="mt-2 text-[11px] font-semibold text-slate-500">{sub}</p>
@@ -111,7 +111,7 @@ function BadgeCard({ badge }: { badge: StaffBadge }) {
 
   return (
     <div
-      className={`relative overflow-hidden rounded-xl border p-4 transition-all duration-300 hover:-translate-y-0.5 ${
+      className={`relative overflow-hidden rounded-xl border p-4 transition-transform motion-reduce:transition-none duration-300 hover:-translate-y-0.5 ${
         badge.unlocked
           ? 'border-orange-100 bg-orange-50/60 shadow-sm'
           : 'border-slate-100 bg-slate-50/70'
@@ -160,7 +160,7 @@ function ChallengeRow({ challenge }: { challenge: StaffChallenge }) {
 
   return (
     <div
-      className="rounded-xl border border-slate-100 bg-white p-4 shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[var(--brand-panel-shadow-hover)]"
+      className="rounded-xl border border-slate-100 bg-white p-4 shadow-sm transition-[transform,box-shadow] motion-reduce:transition-none duration-300 hover:-translate-y-0.5 hover:shadow-[var(--brand-panel-shadow-hover)]"
       title="Misi selesai otomatis saat target transaksi atau performa harian terpenuhi."
     >
       <div className="flex items-start justify-between gap-3">
@@ -241,13 +241,138 @@ function EmptyPerformanceState({ isOwner }: { isOwner: boolean }) {
         <button
           type="button"
           onClick={openPosTab}
-          className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-4 text-xs font-black uppercase tracking-wider text-white shadow-[0_12px_26px_rgba(255,106,0,0.18)] transition-all active:scale-95 hover:-translate-y-0.5"
+          className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-4 text-xs font-black uppercase tracking-wider text-white shadow-[0_12px_26px_rgba(255,106,0,0.18)] transition-transform motion-reduce:transition-none active:scale-95 hover:-translate-y-0.5"
         >
           Buka Kasir
           <ChevronRight size={16} />
         </button>
       </div>
     </section>
+  );
+}
+
+const OWNER_COPY = {
+  eyebrow: 'Performa tim',
+  pointsNote: 'Poin tim dari transaksi, misi, dan badge minggu ini.',
+  secondaryLabel: 'Staf aktif',
+  pointsSub: 'Total poin tim',
+  revenueSub: 'Seluruh outlet',
+  badgeTitle: 'Badge tim',
+  leaderboardTitle: 'Peringkat tim',
+};
+
+const STAFF_COPY: typeof OWNER_COPY = {
+  eyebrow: 'Performa saya',
+  pointsNote: 'Poin bertambah dari transaksi, misi harian, dan badge.',
+  secondaryLabel: 'Peringkat saya',
+  pointsSub: 'Total poin saya',
+  revenueSub: 'Dari transaksi saya',
+  badgeTitle: 'Badge',
+  leaderboardTitle: 'Peringkat saya',
+};
+
+function connectionLabel(syncing: boolean, isOnline: boolean) {
+  if (syncing) return 'Menyinkronkan';
+  return isOnline ? 'Tersambung' : 'Mode offline';
+}
+
+type StaffStats = ReturnType<typeof buildStaffPersonalProfileStats>;
+
+function useServerStaffPerformance(isOnline: boolean, storeId: string | null | undefined, staffName: string) {
+  const [serverPerf, setServerPerf] = useState<StaffPerformanceResponse | null>(null);
+  useEffect(() => {
+    if (!isOnline || !storeId) return;
+    let cancelled = false;
+    getStaffPerformance(storeId, staffName)
+      .then((perf) => { if (!cancelled) setServerPerf(perf); })
+      .catch(() => { /* offline/permission — fall back to local windowed computation */ });
+    return () => { cancelled = true; };
+  }, [isOnline, storeId, staffName]);
+  return serverPerf;
+}
+
+function useAchievementCelebrations({
+  stats,
+  isOwner,
+  profileId,
+  sound,
+}: {
+  stats: StaffStats;
+  isOwner: boolean;
+  profileId: string | undefined;
+  sound: boolean;
+}) {
+  useEffect(() => {
+    const scopeKey = `${profileId || 'team'}:${isOwner ? 'team' : 'personal'}`;
+    if (stats.level > 1) {
+      dispatchCelebrationOnce(`level:${scopeKey}:${stats.level}`, {
+        kind: 'level',
+        title: `Level ${stats.level} tercapai`,
+        message: `${stats.staffName} sekarang ${stats.levelLabel}.`,
+        sound,
+      });
+    }
+
+    stats.badges
+      .filter((badge) => badge.unlocked)
+      .forEach((badge) => {
+        dispatchCelebrationOnce(`badge:${scopeKey}:${badge.code}`, {
+          kind: 'badge',
+          title: badge.name,
+          message: badge.description,
+          sound,
+        });
+      });
+
+    if (stats.dailyStreak >= 3) {
+      dispatchCelebrationOnce(`streak:${scopeKey}:${stats.dailyStreak}`, {
+        kind: 'streak',
+        title: `${stats.dailyStreak} hari berturut-turut`,
+        message: 'Ada transaksi setiap hari tanpa terlewat.',
+        sound,
+      });
+    }
+  }, [isOwner, profileId, sound, stats.badges, stats.dailyStreak, stats.level, stats.levelLabel, stats.staffName]);
+}
+
+function LeaderboardList({
+  entries,
+  isOwner,
+  staffName,
+}: {
+  entries: StaffStats['leaderboard'];
+  isOwner: boolean;
+  staffName: string;
+}) {
+  if (entries.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-5 text-center">
+        <p className="text-sm font-black text-slate-800">Belum ada peringkat minggu ini</p>
+        <p className="mt-1 text-xs font-semibold leading-relaxed text-slate-500">Peringkat muncul setelah transaksi pertama tersimpan.</p>
+      </div>
+    );
+  }
+  return (
+    <>
+      {entries.map((entry) => {
+        const active = !isOwner && entry.name === staffName;
+        return (
+          <div
+            key={entry.name}
+            className={`flex items-center gap-3 rounded-xl border p-3 ${
+              active ? 'border-orange-100 bg-orange-50/70' : 'border-slate-100 bg-slate-50/70'
+            }`}
+          >
+            <RankBadge rank={entry.rank} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-black text-slate-900">{entry.name}</p>
+              <p className="text-[11px] font-semibold text-slate-500">{entry.transactions} transaksi</p>
+            </div>
+            <p className="text-sm font-black text-slate-900">{fNum(entry.points)}</p>
+          </div>
+        );
+      })}
+    </>
   );
 }
 
@@ -260,15 +385,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
   // Authoritative lifetime points from the server (full history). The local `transactions`
   // cache is windowed (~500), so without this a cashier's XP/level drifts per device.
   const staffName = profile?.display_name || profile?.username || 'Kasir';
-  const [serverPerf, setServerPerf] = useState<StaffPerformanceResponse | null>(null);
-  useEffect(() => {
-    if (!isOnline || !storeId) return;
-    let cancelled = false;
-    getStaffPerformance(storeId, staffName)
-      .then((perf) => { if (!cancelled) setServerPerf(perf); })
-      .catch(() => { /* offline/permission — fall back to local windowed computation */ });
-    return () => { cancelled = true; };
-  }, [isOnline, storeId, staffName]);
+  const serverPerf = useServerStaffPerformance(isOnline, storeId, staffName);
   const lifetimePoints = serverPerf ? (isOwner ? serverPerf.team.points : serverPerf.personal.points) : undefined;
   const mergedChallengeProgress = useMemo(
     () => deriveLocalChallengeProgress({
@@ -306,38 +423,9 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
     ? 'Level maksimal tercapai'
     : `${stats.levelProgress}% menuju ${fNum(stats.nextLevelPoints)} poin`;
   const sound = soundEnabled;
+  const copy = isOwner ? OWNER_COPY : STAFF_COPY;
 
-  useEffect(() => {
-    const scopeKey = `${profile?.id || 'team'}:${isOwner ? 'team' : 'personal'}`;
-    if (stats.level > 1) {
-      dispatchCelebrationOnce(`level:${scopeKey}:${stats.level}`, {
-        kind: 'level',
-        title: `Level ${stats.level} tercapai`,
-        message: `${stats.staffName} sekarang ${stats.levelLabel}.`,
-        sound,
-      });
-    }
-
-    stats.badges
-      .filter((badge) => badge.unlocked)
-      .forEach((badge) => {
-        dispatchCelebrationOnce(`badge:${scopeKey}:${badge.code}`, {
-          kind: 'badge',
-          title: badge.name,
-          message: badge.description,
-          sound,
-        });
-      });
-
-    if (stats.dailyStreak >= 3) {
-      dispatchCelebrationOnce(`streak:${scopeKey}:${stats.dailyStreak}`, {
-        kind: 'streak',
-        title: `${stats.dailyStreak} hari berturut-turut`,
-        message: 'Ada transaksi setiap hari tanpa terlewat.',
-        sound,
-      });
-    }
-  }, [isOwner, profile?.id, sound, stats.badges, stats.dailyStreak, stats.level, stats.levelLabel, stats.staffName]);
+  useAchievementCelebrations({ stats, isOwner, profileId: profile?.id, sound });
 
   if (loading && transactions.length === 0) {
     return <PerformanceLoadingState />;
@@ -349,7 +437,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
         <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
             <p className="text-[11px] font-black uppercase tracking-widest text-[#FF6A00]">
-              {isOwner ? 'Performa tim' : 'Performa saya'}
+              {copy.eyebrow}
             </p>
             <h1 className="font-display mt-1 text-2xl font-extrabold text-slate-900">
               {stats.staffName}
@@ -360,7 +448,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
           </div>
           <div className="flex w-fit items-center gap-2 rounded-xl border border-slate-100 bg-white px-3 py-2 text-xs font-bold text-slate-500 shadow-sm">
             <span className={`h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-            {syncing ? 'Menyinkronkan' : isOnline ? 'Tersambung' : 'Mode offline'}
+            {connectionLabel(syncing, isOnline)}
           </div>
           <button
             type="button"
@@ -379,7 +467,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
 
         {stats.isEmpty && <EmptyPerformanceState isOwner={isOwner} />}
 
-        <section className="kaffe-panel rounded-2xl p-5 transition-all duration-300 md:p-6">
+        <section className="kaffe-panel rounded-2xl p-5 md:p-6">
           <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
               <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-orange-100 bg-orange-50 text-xl font-black text-[#FF6A00] shadow-sm">
@@ -398,9 +486,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
                   {fNum(stats.points)} poin
                 </h2>
                 <p className="mt-2 text-sm font-semibold leading-relaxed text-slate-500">
-                  {isOwner
-                    ? 'Poin tim dari transaksi, misi, dan badge minggu ini.'
-                    : 'Poin bertambah dari transaksi, misi harian, dan badge.'}
+                  {copy.pointsNote}
                 </p>
                 <div className="mt-5">
                   <LevelProgress
@@ -421,7 +507,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
                   {isOwner ? fNum(stats.activeStaffCount) : `Ke-${stats.rank}`}
                 </p>
                 <p className="mt-1 text-[11px] font-black uppercase tracking-wider text-slate-500">
-                  {isOwner ? 'Staf aktif' : 'Peringkat saya'}
+                  {copy.secondaryLabel}
                 </p>
               </div>
             </div>
@@ -432,7 +518,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
           <StatCard
             label="Poin"
             value={fNum(stats.points)}
-            sub={isOwner ? 'Total poin tim' : 'Total poin saya'}
+            sub={copy.pointsSub}
           />
           <StatCard
             label="Transaksi minggu ini"
@@ -442,7 +528,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
           <StatCard
             label="Penjualan minggu ini"
             value={fRp(stats.weeklyRevenue)}
-            sub={isOwner ? 'Seluruh outlet' : 'Dari transaksi saya'}
+            sub={copy.revenueSub}
           />
           <StatCard
             label="Badge diraih"
@@ -462,7 +548,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('kaffepos-open-tab', { detail: { tab: 'challenges' } }))}
-              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-orange-100 bg-orange-50 px-4 text-xs font-black uppercase tracking-wider text-orange-700 transition-all hover:bg-orange-100 active:scale-95"
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-orange-100 bg-orange-50 px-4 text-xs font-black uppercase tracking-wider text-orange-700 transition-[background-color,transform] motion-reduce:transition-none hover:bg-orange-100 active:scale-95"
             >
               Buka misi
               <ChevronRight size={16} />
@@ -475,7 +561,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
             <div className="mb-5 flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-xl font-extrabold text-slate-900">
-                  {isOwner ? 'Badge tim' : 'Badge'}
+                  {copy.badgeTitle}
                 </h3>
               </div>
               <span className="rounded-full border border-slate-100 bg-slate-50 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-slate-500">
@@ -493,7 +579,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
             <div className="mb-5 flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-xl font-extrabold text-slate-900">
-                  {isOwner ? 'Peringkat tim' : 'Peringkat saya'}
+                  {copy.leaderboardTitle}
                 </h3>
               </div>
               <span className="rounded-full border border-orange-100 bg-orange-50 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-orange-700">
@@ -501,29 +587,7 @@ export default function StaffPersonalProfile({ profile, role }: { profile?: Prof
               </span>
             </div>
             <div className="space-y-3">
-              {visibleLeaderboard.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-5 text-center">
-                  <p className="text-sm font-black text-slate-800">Belum ada peringkat minggu ini</p>
-                  <p className="mt-1 text-xs font-semibold leading-relaxed text-slate-500">Peringkat muncul setelah transaksi pertama tersimpan.</p>
-                </div>
-              ) : visibleLeaderboard.map((entry) => {
-                const active = !isOwner && entry.name === stats.staffName;
-                return (
-                  <div
-                    key={entry.name}
-                    className={`flex items-center gap-3 rounded-xl border p-3 ${
-                      active ? 'border-orange-100 bg-orange-50/70' : 'border-slate-100 bg-slate-50/70'
-                    }`}
-                  >
-                    <RankBadge rank={entry.rank} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-black text-slate-900">{entry.name}</p>
-                      <p className="text-[11px] font-semibold text-slate-500">{entry.transactions} transaksi</p>
-                    </div>
-                      <p className="text-sm font-black text-slate-900">{fNum(entry.points)}</p>
-                  </div>
-                );
-              })}
+              <LeaderboardList entries={visibleLeaderboard} isOwner={isOwner} staffName={stats.staffName} />
             </div>
           </div>
         </section>

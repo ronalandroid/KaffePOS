@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bell, CheckCircle2, ChefHat, Clock3, AlarmClock, Check, RefreshCw,
-  SlidersHorizontal, AlertCircle, Wifi, WifiOff
+  Bell, CheckCircle2, ChefHat, Check, RefreshCw,
+  SlidersHorizontal, Wifi, WifiOff
 } from 'lucide-react';
 import { useStore } from '@/hooks/useStore';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
 import { usePagination } from '@/hooks/usePagination';
+import { KitchenElapsedBadge, KitchenOrderItemList } from './KitchenOrderParts';
 import type { KitchenOrder, KitchenOrderStatus, KitchenStation, Profile, ToastType } from '@/types';
 
 interface Props {
@@ -34,7 +35,6 @@ function minutesSince(value: string) {
 }
 
 const STATUS_LABEL: Record<string, string> = { pending: 'Antrean baru', preparing: 'Diproses', ready: 'Siap saji', served: 'Selesai' };
-const STATION_LABEL: Record<string, string> = { kitchen: 'Dapur', bar: 'Bar', dessert: 'Dessert', other: 'Lainnya' };
 
 function nextAction(status: KitchenOrderStatus) {
   if (status === 'pending') return { label: 'Mulai proses', done: 'diproses', next: 'preparing' as KitchenOrderStatus, icon: null, color: 'bg-slate-900' };
@@ -68,7 +68,7 @@ function ConnectionIndicator({ status }: { status: string }) {
   const isError = status === 'error' || status === 'offline';
 
   return (
-    <div className={`flex items-center gap-2 rounded-full px-3 py-1 text-[10px] font-black uppercase tracking-widest border transition-all ${
+    <div className={`flex items-center gap-2 rounded-full px-3 py-1 text-[10px] font-black uppercase tracking-widest border transition-colors ${
       isConnected ? 'bg-emerald-50 border-emerald-100 text-emerald-600' :
       isError ? 'bg-rose-50 border-rose-100 text-rose-700' :
       'bg-amber-50 border-amber-100 text-amber-600'
@@ -163,7 +163,7 @@ export default function KitchenTab({ toast, profile }: Props) {
           <div className="flex items-center gap-2">
             <button type="button"
               onClick={() => { setSoundOn(!soundOn); if (!soundOn) playChime(); }}
-              className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-all active:scale-95 ${
+              className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-[color,background-color,border-color,box-shadow,transform] motion-reduce:transition-none active:scale-95 ${
                 soundOn ? 'border-orange-500 bg-orange-500 text-white shadow-md shadow-orange-500/20' : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50'
               }`}
               title="Bunyi order baru"
@@ -173,7 +173,7 @@ export default function KitchenTab({ toast, profile }: Props) {
             </button>
             <button type="button"
               onClick={() => storeId && loadKitchenOrders(storeId)}
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-400 transition-all active:scale-95 hover:bg-slate-50"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-400 transition-[background-color,transform] motion-reduce:transition-none active:scale-95 hover:bg-slate-50"
               title="Refresh"
               aria-label="Segarkan data"
             >
@@ -189,7 +189,7 @@ export default function KitchenTab({ toast, profile }: Props) {
               <button type="button"
                 key={tab.id}
                 onClick={() => setStatus(tab.id)}
-                className={`shrink-0 h-10 px-6 rounded-2xl text-[13px] font-bold transition-all border flex items-center gap-3 ${
+                className={`shrink-0 h-10 px-6 rounded-2xl text-[13px] font-bold transition-[color,background-color,border-color,box-shadow] border flex items-center gap-3 ${
                   status === tab.id
                     ? 'bg-slate-900 text-white border-slate-900 shadow-premium'
                     : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
@@ -211,7 +211,7 @@ export default function KitchenTab({ toast, profile }: Props) {
               <button type="button"
                 key={st.id}
                 onClick={() => setStation(st.id)}
-                className={`shrink-0 h-8 rounded-xl px-4 text-[10px] font-black uppercase tracking-widest transition-all ${
+                className={`shrink-0 h-8 rounded-xl px-4 text-[10px] font-black uppercase tracking-widest transition-colors ${
                   station === st.id
                     ? 'bg-orange-50 text-orange-600 border border-orange-100'
                     : 'text-slate-400 hover:text-slate-600'
@@ -245,7 +245,7 @@ export default function KitchenTab({ toast, profile }: Props) {
               return (
                 <article
                   key={order.id}
-                  className={`kaffe-action-card group relative flex min-w-0 flex-col rounded-[32px] bg-white border border-slate-200/80 shadow-[0_4px_20px_rgb(0,0,0,0.03)] transition-all duration-300 hover:shadow-[0_8px_30px_rgb(0,0,0,0.06)] hover:-translate-y-1 ${
+                  className={`kaffe-action-card group relative flex min-w-0 flex-col rounded-[32px] bg-white border border-slate-200/80 shadow-[0_4px_20px_rgb(0,0,0,0.03)] transition-[transform,background-color,border-color,box-shadow] motion-reduce:transition-none duration-300 hover:shadow-[0_8px_30px_rgb(0,0,0,0.06)] hover:-translate-y-1 ${
                     isFresh ? 'bg-amber-50/30 border-amber-200' : ''
                   }`}
                 >
@@ -267,12 +267,7 @@ export default function KitchenTab({ toast, profile }: Props) {
                           </div>
                         </div>
                         <div className="flex flex-col items-end">
-                          <div className="flex items-center gap-1.5 text-slate-500 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-100">
-                            {minutes > 15 ? <AlarmClock size={16} className="text-rose-700" aria-hidden="true" /> : <Clock3 size={16} aria-hidden="true" />}
-                            <span className={`text-[12px] font-bold ${minutes > 15 ? 'text-rose-700' : ''}`}>
-                              {minutes === 0 ? 'Baru saja' : minutes > 15 ? `Terlambat ${minutes} mnt` : `${minutes} mnt`}
-                            </span>
-                          </div>
+                          <KitchenElapsedBadge minutes={minutes} />
                         </div>
                       </div>
 
@@ -294,33 +289,7 @@ export default function KitchenTab({ toast, profile }: Props) {
                     </div>
 
                     {/* Body: Items */}
-                    <div className="flex-1 divide-y divide-slate-50">
-                      {order.items
-                        .filter((item) => station === 'all' || item.station === station)
-                        .map((item) => (
-                          <div key={item.id} className="p-5 flex gap-4">
-                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[18px] bg-slate-900 text-lg font-extrabold text-white shadow-soft font-display">
-                              {item.qty}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <p className="text-[15px] font-bold text-slate-800 leading-tight mb-1 truncate">
-                                {item.item_name}
-                              </p>
-                              <p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">
-                                {STATION_LABEL[item.station] ?? item.station}
-                              </p>
-                              {item.note && (
-                                <div className="mt-3 flex gap-2 rounded-2xl bg-amber-50/80 border border-amber-100 p-3">
-                                  <AlertCircle size={16} className="shrink-0 text-amber-500 mt-0.5" />
-                                  <p className="text-[11px] font-bold text-amber-800 leading-snug">
-                                    {item.note}
-                                  </p>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                    </div>
+                    <KitchenOrderItemList items={order.items} station={station} />
 
                     {/* Footer: Action Button */}
                     {action && (
@@ -329,7 +298,7 @@ export default function KitchenTab({ toast, profile }: Props) {
                           type="button"
                           disabled={busyId === order.id}
                           onClick={() => handleAdvance(order)}
-                          className={`relative w-full h-12 flex items-center justify-center gap-3 rounded-[20px] text-[13px] font-bold text-white transition-all active:scale-[0.97] disabled:opacity-50 overflow-hidden shadow-premium ${action.color} ${action.color === 'bg-orange-500' ? 'bg-[#FF6A00] hover:bg-[#ef934b]' : ''}`}
+                          className={`relative w-full h-12 flex items-center justify-center gap-3 rounded-[20px] text-[13px] font-bold text-white transition-[background-color,opacity,transform] motion-reduce:transition-none active:scale-[0.97] disabled:opacity-50 overflow-hidden shadow-premium ${action.color} ${action.color === 'bg-orange-500' ? 'bg-[#FF6A00] hover:bg-[#ef934b]' : ''}`}
                         >
                           {busyId === order.id ? (
                             <RefreshCw size={20} className="animate-spin" />

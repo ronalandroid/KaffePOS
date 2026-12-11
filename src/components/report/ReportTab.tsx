@@ -21,7 +21,7 @@ import { ProfitLossPanel } from './ProfitLossPanel';
 import { CashRegisterPanel } from './CashRegisterPanel';
 import { KasOperasionalPanel } from './KasOperasionalPanel';
 import { ExpenseOpsPanel } from './ExpenseOpsPanel';
-import { useReportTransactions } from './useReportTransactions';
+import { useReportTransactions, type ReportTransactionsStatus } from './useReportTransactions';
 
 type ToastApi = { showToast: (message: string, type?: 'success' | 'error' | 'warning' | 'info') => void };
 
@@ -32,6 +32,156 @@ const REPORT_PERIODS = [
   { id: 'custom', l: 'Custom', requiresAdvanced: true },
   { id: 'semua', l: 'Semua', requiresAdvanced: false },
 ] as const;
+
+function isInReportPeriod(d: Date, period: Period, now: Date, start: Date, end: Date) {
+  if(period==='harian')return d.toDateString()===now.toDateString();
+  if(period==='mingguan'){const w=new Date(now);w.setDate(w.getDate()-7);return d>=w;}
+  if(period==='bulanan')return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();
+  if(period==='custom')return d>=start&&d<=end;
+  return true;
+}
+
+function trendDayCount(period: Period, customStart: string, customEnd: string) {
+  if (period === 'harian') return 8;
+  if (period === 'mingguan') return 7;
+  if (period === 'custom') {
+    return Math.max(1, Math.min(31, Math.ceil((new Date(`${customEnd}T23:59:59`).getTime() - new Date(`${customStart}T00:00:00`).getTime()) / 86_400_000) + 1));
+  }
+  return 14;
+}
+
+function insightPeriodLabel(period: Period) {
+  if (period === 'harian') return 'Hari Ini';
+  if (period === 'mingguan') return 'Minggu Ini';
+  if (period === 'bulanan') return 'Bulan Ini';
+  return 'Semua Waktu';
+}
+
+function reportPeriodLabel(period: Period, customStart: string, customEnd: string) {
+  if (period === 'harian') return 'Hari Ini';
+  if (period === 'mingguan') return '7 Hari Terakhir';
+  if (period === 'bulanan') return 'Bulan Ini';
+  if (period === 'custom') {
+    return `${new Date(`${customStart}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })} - ${new Date(`${customEnd}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}`;
+  }
+  return 'Semua Waktu';
+}
+
+function reportDataNoticeFor(status: ReportTransactionsStatus) {
+  if (status === 'loading') return 'Memuat semua transaksi periode ini dari server. Angka di bawah bisa berubah setelah selesai.';
+  if (status === 'failed' || status === 'local') {
+    return 'Laporan ini baru memakai transaksi yang tersimpan di perangkat, jadi bisa kurang lengkap. Sambungkan internet lalu buka laporan lagi.';
+  }
+  if (status === 'truncated') {
+    return 'Periode ini punya terlalu banyak transaksi untuk dimuat sekaligus, jadi laporan hanya menghitung yang terbaru. Pilih rentang tanggal yang lebih pendek.';
+  }
+  return null;
+}
+
+function promptAiInsightUpgrade() {
+  dispatchUpgradePrompt({
+    trigger: 'ai_insight',
+    promptKey: 'feature:ai_insight',
+    recommendedPlan: 'signature',
+    title: 'Analisis penjualan tersedia di paket Signature',
+    description: 'Upgrade untuk melihat menu terlaris, perkiraan stok, dan saran operasional.',
+  });
+}
+
+function ReportPeriodNav({
+  period,
+  canUseAdvancedPeriods,
+  onSelect,
+}: {
+  period: Period;
+  canUseAdvancedPeriods: boolean;
+  onSelect: (period: Period) => void;
+}) {
+  return (
+    <nav aria-label="Periode laporan" className="kaffe-scroll-tabs kaffe-command-bar -mx-4 flex gap-1 overflow-x-auto px-4 no-scrollbar sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+      {REPORT_PERIODS.map((p) => {
+        const locked = p.requiresAdvanced && !canUseAdvancedPeriods;
+        const active = period === p.id;
+        return (
+          <button type="button"
+            key={p.id}
+            onClick={() => {
+              if (locked) {
+                dispatchUpgradePrompt({
+                  trigger: 'advanced_reports',
+                  promptKey: 'feature:advanced_reports',
+                  recommendedPlan: 'kopi_susu',
+                  title: 'Laporan lanjutan tersedia di paket Kopi Susu',
+                  description: 'Buka laporan 7 hari, bulanan, dan tampilan semua periode untuk membaca performa outlet dengan lebih rapi.',
+                });
+                return;
+              }
+              onSelect(p.id as Period);
+            }}
+            aria-current={active ? 'page' : undefined}
+            className={`relative flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-[13px] transition-colors ${
+              active
+                ? 'font-bold text-[var(--brand-orange-text)] after:absolute after:inset-x-2 after:bottom-0 after:h-[3px] after:rounded-full after:bg-[#FF6A00]'
+                : 'font-semibold text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {p.l}
+            {locked && <Lock size={16} className="text-slate-500" aria-label="Terkunci" />}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+function CustomDateRange({
+  customStart,
+  customEnd,
+  onStartChange,
+  onEndChange,
+}: {
+  customStart: string;
+  customEnd: string;
+  onStartChange: (value: string) => void;
+  onEndChange: (value: string) => void;
+}) {
+  return (
+    <div className="grid gap-3 py-3 sm:grid-cols-2 md:max-w-xl">
+      <label className="text-[12.5px] font-semibold text-slate-600">
+        Dari Tanggal
+        <input
+          type="date"
+          value={customStart}
+          onChange={(event) => onStartChange(event.target.value)}
+          className="mt-1.5 h-11 w-full rounded-xl border border-[var(--brand-panel-border)] bg-white px-3 font-medium text-slate-800 outline-none focus:border-[#FF6A00]/60 focus:ring-4 focus:ring-[#FF6A00]/15"
+        />
+      </label>
+      <label className="text-[12.5px] font-semibold text-slate-600">
+        Sampai Tanggal
+        <input
+          type="date"
+          value={customEnd}
+          onChange={(event) => onEndChange(event.target.value)}
+          className="mt-1.5 h-11 w-full rounded-xl border border-[var(--brand-panel-border)] bg-white px-3 font-medium text-slate-800 outline-none focus:border-[#FF6A00]/60 focus:ring-4 focus:ring-[#FF6A00]/15"
+        />
+      </label>
+    </div>
+  );
+}
+
+function ReportEmptyState() {
+  return (
+    <div className="kaffe-empty-state rounded-[20px] p-10 text-center">
+      <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--brand-canvas)] text-stone-300">
+         <Receipt size={24} />
+      </div>
+      <p className="mb-1 font-display text-base font-extrabold text-slate-800">Belum ada data laporan</p>
+      <p className="mx-auto max-w-md text-[13px] font-medium leading-relaxed text-slate-500">
+        Laporan terisi otomatis setelah transaksi, saldo kasir, atau pengeluaran dicatat pada periode ini.
+      </p>
+    </div>
+  );
+}
 
 export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastApi; subscriptionAccess: SubscriptionAccess }) {
   const { transactions: localTransactions, expenses, inventory, menu, storeSettings, cashRegister = [], storeId, isOnline } = useStore();
@@ -66,12 +216,8 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
     const start = new Date(`${customStart}T00:00:00`);
     const end = new Date(`${customEnd}T23:59:59`);
     return transactions.filter((t: Transaction)=>{
-      if(t.is_void)return false;const d=new Date(t.date);
-      if(period==='harian')return d.toDateString()===now.toDateString();
-      if(period==='mingguan'){const w=new Date(now);w.setDate(w.getDate()-7);return d>=w;}
-      if(period==='bulanan')return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();
-      if(period==='custom')return d>=start&&d<=end;
-      return true;
+      if(t.is_void)return false;
+      return isInReportPeriod(new Date(t.date), period, now, start, end);
     });
   },[customEnd, customStart, transactions, period]);
 
@@ -80,12 +226,7 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
     const start = new Date(`${customStart}T00:00:00`);
     const end = new Date(`${customEnd}T23:59:59`);
     return expenses.filter((e: Expense)=>{
-      const d=new Date(e.date);
-      if(period==='harian')return d.toDateString()===now.toDateString();
-      if(period==='mingguan'){const w=new Date(now);w.setDate(w.getDate()-7);return d>=w;}
-      if(period==='bulanan')return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();
-      if(period==='custom')return d>=start&&d<=end;
-      return true;
+      return isInReportPeriod(new Date(e.date), period, now, start, end);
     });
   },[customEnd, customStart, expenses,period]);
 
@@ -104,12 +245,7 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
     const start = new Date(`${customStart}T00:00:00`);
     const end = new Date(`${customEnd}T23:59:59`);
     return (cashRegister||[]).filter((c: CashRegister)=>{
-      const d=new Date(c.date);
-      if(period==='harian') return d.toDateString()===now.toDateString();
-      if(period==='mingguan'){const w=new Date(now);w.setDate(w.getDate()-7);return d>=w;}
-      if(period==='bulanan') return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();
-      if(period==='custom') return d>=start&&d<=end;
-      return true;
+      return isInReportPeriod(new Date(c.date), period, now, start, end);
     });
   },[cashRegister,customEnd,customStart,period]);
 
@@ -132,8 +268,7 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
   // const kasNetAkhir    = totalCashRegister + totalRevenue - totalExpOps; // total posisi kas akhir
 
   const trendData = useMemo(()=>{
-    const customDays = Math.max(1, Math.min(31, Math.ceil((new Date(`${customEnd}T23:59:59`).getTime() - new Date(`${customStart}T00:00:00`).getTime()) / 86_400_000) + 1));
-    const days=period==='harian'?8:period==='mingguan'?7:period==='custom'?customDays:14;
+    const days=trendDayCount(period, customStart, customEnd);
     return Array.from({length:days},(_,i)=>{
       const d=period==='custom'?new Date(`${customStart}T00:00:00`):new Date();d.setDate(d.getDate()+(period==='custom'?i:-(days-1-i)));
       const label=period==='bulanan'?`${d.getDate()}`:d.toLocaleDateString('id-ID',{weekday:'short'}).slice(0,3);
@@ -207,13 +342,7 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
   const fetchAI = useCallback(async (force = false) => {
     if (!canUseAiInsight) {
       setAiOpen(false);
-      dispatchUpgradePrompt({
-        trigger: 'ai_insight',
-        promptKey: 'feature:ai_insight',
-        recommendedPlan: 'signature',
-        title: 'Analisis penjualan tersedia di paket Signature',
-        description: 'Upgrade untuk melihat menu terlaris, perkiraan stok, dan saran operasional.',
-      });
+      promptAiInsightUpgrade();
       return;
     }
     setAiLoading(true); setAiError('');
@@ -236,7 +365,7 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
       }));
 
       const ctx: InsightContext = {
-        period:       period === 'harian' ? 'Hari Ini' : period === 'mingguan' ? 'Minggu Ini' : period === 'bulanan' ? 'Bulan Ini' : 'Semua Waktu',
+        period:       insightPeriodLabel(period),
         storeName:    storeSettings?.store_name || 'Kafe Saya',
         totalRevenue, totalCogs, netProfit, grossMargin,
         txCount:      filtered.length,
@@ -254,25 +383,11 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
   }, [avgTrx, canUseAiInsight, filtered, grossMargin, inventory, menuRanking, netProfit, period, storeSettings, totalCogs, totalExpenses, totalRevenue, trendData]);
 
   const handleOpenLicense = useCallback(() => {
-    dispatchUpgradePrompt({
-      trigger: 'ai_insight',
-      promptKey: 'feature:ai_insight',
-      recommendedPlan: 'signature',
-      title: 'Analisis penjualan tersedia di paket Signature',
-      description: 'Upgrade untuk melihat menu terlaris, perkiraan stok, dan saran operasional.',
-    });
+    promptAiInsightUpgrade();
   }, []);
 
   const buildReportPayload = useCallback((): ReportData => {
-    const periodLabel = period === 'harian'
-      ? 'Hari Ini'
-      : period === 'mingguan'
-        ? '7 Hari Terakhir'
-        : period === 'bulanan'
-          ? 'Bulan Ini'
-          : period === 'custom'
-            ? `${new Date(`${customStart}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })} - ${new Date(`${customEnd}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}`
-            : 'Semua Waktu';
+    const periodLabel = reportPeriodLabel(period, customStart, customEnd);
     const titlePeriod = period === 'bulanan'
       ? new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
       : periodLabel;
@@ -406,13 +521,7 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
   };
 
   const hasAnyReportData = filtered.length > 0 || filteredExp.length > 0 || filteredCR.length > 0;
-  const reportDataNotice = reportDataStatus === 'loading'
-    ? 'Memuat semua transaksi periode ini dari server. Angka di bawah bisa berubah setelah selesai.'
-    : reportDataStatus === 'failed' || reportDataStatus === 'local'
-      ? 'Laporan ini baru memakai transaksi yang tersimpan di perangkat, jadi bisa kurang lengkap. Sambungkan internet lalu buka laporan lagi.'
-      : reportDataStatus === 'truncated'
-        ? 'Periode ini punya terlalu banyak transaksi untuk dimuat sekaligus, jadi laporan hanya menghitung yang terbaru. Pilih rentang tanggal yang lebih pendek.'
-        : null;
+  const reportDataNotice = reportDataNoticeFor(reportDataStatus);
 
   return (
     <div className="kaffe-app-bg kaffe-responsive-surface flex-1 flex flex-col overflow-hidden">
@@ -445,60 +554,9 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
             </button>
           </div>
         </div>
-        <nav aria-label="Periode laporan" className="kaffe-scroll-tabs kaffe-command-bar -mx-4 flex gap-1 overflow-x-auto px-4 no-scrollbar sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-          {REPORT_PERIODS.map((p) => {
-            const locked = p.requiresAdvanced && !canUseAdvancedPeriods;
-            const active = period === p.id;
-            return (
-              <button type="button"
-                key={p.id}
-                onClick={() => {
-                  if (locked) {
-                    dispatchUpgradePrompt({
-                      trigger: 'advanced_reports',
-                      promptKey: 'feature:advanced_reports',
-                      recommendedPlan: 'kopi_susu',
-                      title: 'Laporan lanjutan tersedia di paket Kopi Susu',
-                      description: 'Buka laporan 7 hari, bulanan, dan tampilan semua periode untuk membaca performa outlet dengan lebih rapi.',
-                    });
-                    return;
-                  }
-                  setPeriod(p.id as Period);
-                }}
-                aria-current={active ? 'page' : undefined}
-                className={`relative flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-[13px] transition-colors ${
-                  active
-                    ? 'font-bold text-[var(--brand-orange-text)] after:absolute after:inset-x-2 after:bottom-0 after:h-[3px] after:rounded-full after:bg-[#FF6A00]'
-                    : 'font-semibold text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {p.l}
-                {locked && <Lock size={16} className="text-slate-500" aria-label="Terkunci" />}
-              </button>
-            );
-          })}
-        </nav>
+        <ReportPeriodNav period={period} canUseAdvancedPeriods={canUseAdvancedPeriods} onSelect={setPeriod} />
         {period === 'custom' && (
-          <div className="grid gap-3 py-3 sm:grid-cols-2 md:max-w-xl">
-            <label className="text-[12.5px] font-semibold text-slate-600">
-              Dari Tanggal
-              <input
-                type="date"
-                value={customStart}
-                onChange={(event) => setCustomStart(event.target.value)}
-                className="mt-1.5 h-11 w-full rounded-xl border border-[var(--brand-panel-border)] bg-white px-3 font-medium text-slate-800 outline-none focus:border-[#FF6A00]/60 focus:ring-4 focus:ring-[#FF6A00]/15"
-              />
-            </label>
-            <label className="text-[12.5px] font-semibold text-slate-600">
-              Sampai Tanggal
-              <input
-                type="date"
-                value={customEnd}
-                onChange={(event) => setCustomEnd(event.target.value)}
-                className="mt-1.5 h-11 w-full rounded-xl border border-[var(--brand-panel-border)] bg-white px-3 font-medium text-slate-800 outline-none focus:border-[#FF6A00]/60 focus:ring-4 focus:ring-[#FF6A00]/15"
-              />
-            </label>
-          </div>
+          <CustomDateRange customStart={customStart} customEnd={customEnd} onStartChange={setCustomStart} onEndChange={setCustomEnd} />
         )}
       </div>
 
@@ -509,17 +567,7 @@ export default function ReportTab({ toast, subscriptionAccess }: { toast: ToastA
             {reportDataNotice}
           </p>
         )}
-        {!hasAnyReportData && (
-          <div className="kaffe-empty-state rounded-[20px] p-10 text-center">
-            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--brand-canvas)] text-stone-300">
-               <Receipt size={24} />
-            </div>
-            <p className="mb-1 font-display text-base font-extrabold text-slate-800">Belum ada data laporan</p>
-            <p className="mx-auto max-w-md text-[13px] font-medium leading-relaxed text-slate-500">
-              Laporan terisi otomatis setelah transaksi, saldo kasir, atau pengeluaran dicatat pada periode ini.
-            </p>
-          </div>
-        )}
+        {!hasAnyReportData && <ReportEmptyState />}
         {/* KPI */}
         <div className="kaffe-card-grid grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
           <StatCard label="Pendapatan" value={fRp(totalRevenue)} sub={`${filtered.length} transaksi`}/>
