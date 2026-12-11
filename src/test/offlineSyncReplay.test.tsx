@@ -9,7 +9,7 @@ import {
   removeInventoryItem,
   updateInventoryItem,
 } from '@/lib/backendApi';
-import { classifySyncFailure, getPendingWrites } from '@/store/sync';
+import { classifySyncFailure, getPendingWrites, mergePendingWrites } from '@/store/sync';
 import {
   clearOfflineOutbox,
   enqueueOfflineOperation,
@@ -82,9 +82,11 @@ beforeEach(async () => {
 
 describe('offline opening cash', () => {
   const save = (entry: Partial<CashRegister>) => useStore.getState().saveCashRegister(entry);
+  const USER = 'user_rina';
+  const SCOPE = { storeId: STORE, userId: USER };
 
   it('keeps the entry until the server confirms it', async () => {
-    enqueueOfflineOpeningCash({ amount: 200000, note: 'Saldo awal buka toko', opened_by: 'Rina', date: '2026-12-11T01:00:00.000Z' });
+    enqueueOfflineOpeningCash({ amount: 200000, note: 'Saldo awal buka toko', opened_by: 'Rina', date: '2026-12-11T01:00:00.000Z' }, SCOPE);
     const [queued] = getOfflineOpeningCash();
     expect(queued.id).toMatch(/^[0-9a-f-]{36}$/);
     let seenWhileSaving: unknown[] = [];
@@ -93,7 +95,7 @@ describe('offline opening cash', () => {
       return payload as unknown as CashRegister;
     });
 
-    await flushOfflineOpeningCash(STORE, save);
+    await flushOfflineOpeningCash(STORE, USER, save);
 
     expect(seenWhileSaving).toHaveLength(1);
     expect(createCashRegister).toHaveBeenCalledWith(expect.objectContaining({ id: queued.id, amount: 200000, date: '2026-12-11T01:00:00.000Z' }));
@@ -101,10 +103,10 @@ describe('offline opening cash', () => {
   });
 
   it('parks a refused entry in the sync center instead of losing it', async () => {
-    enqueueOfflineOpeningCash({ amount: 200000, note: 'Saldo awal buka toko', opened_by: 'Rina', date: '2026-12-11T01:00:00.000Z' });
+    enqueueOfflineOpeningCash({ amount: 200000, note: 'Saldo awal buka toko', opened_by: 'Rina', date: '2026-12-11T01:00:00.000Z' }, SCOPE);
     vi.mocked(createCashRegister).mockRejectedValueOnce(new ApiError('Akun kasir nonaktif. Hubungi owner.', 403));
 
-    const refused = await flushOfflineOpeningCash(STORE, save);
+    const refused = await flushOfflineOpeningCash(STORE, USER, save);
 
     expect(refused).toEqual(['Akun kasir nonaktif. Hubungi owner.']);
     expect(getOfflineOpeningCash()).toEqual([]);
@@ -124,27 +126,61 @@ describe('offline opening cash', () => {
   });
 
   it('keeps the entry on the device when the connection drops again', async () => {
-    enqueueOfflineOpeningCash({ amount: 200000, note: 'Saldo awal buka toko', opened_by: 'Rina', date: '2026-12-11T01:00:00.000Z' });
+    enqueueOfflineOpeningCash({ amount: 200000, note: 'Saldo awal buka toko', opened_by: 'Rina', date: '2026-12-11T01:00:00.000Z' }, SCOPE);
     const flaky = vi.fn().mockRejectedValueOnce(new ApiError('Tidak bisa terhubung ke server.', 0));
 
-    await flushOfflineOpeningCash(STORE, flaky);
+    await flushOfflineOpeningCash(STORE, USER, flaky);
 
     expect(getOfflineOpeningCash()).toHaveLength(1);
     expect(await readOfflineOutbox(STORE)).toEqual([]);
   });
 
-  it('gives entries saved by older versions an id before sending them', async () => {
+  it('keeps entries from older versions, which have no store, on the device without sending them', async () => {
     localStorage.setItem(OPENING_CASH_OFFLINE_KEY, JSON.stringify([
       { amount: 100000, note: 'Saldo awal buka toko', opened_by: 'Rina', date: '2026-12-10T01:00:00.000Z' },
     ]));
-    const flaky = vi.fn().mockRejectedValue(new ApiError('Tidak bisa terhubung ke server.', 0));
+    const send = vi.fn().mockResolvedValue(undefined);
 
-    await flushOfflineOpeningCash(STORE, flaky);
-    await flushOfflineOpeningCash(STORE, flaky);
+    await flushOfflineOpeningCash(STORE, USER, send);
+    await flushOfflineOpeningCash(STORE, USER, send);
 
-    const firstId = flaky.mock.calls[0][0].id;
-    expect(firstId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(flaky.mock.calls[1][0].id).toBe(firstId);
+    expect(send).not.toHaveBeenCalled();
+    const [kept] = getOfflineOpeningCash();
+    expect(kept.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(getOfflineOpeningCash()[0].id).toBe(kept.id);
+  });
+
+  it('sends only the active store and account entries, and keeps the others for later', async () => {
+    enqueueOfflineOpeningCash({ amount: 100000, note: 'Toko A', opened_by: 'Rina', date: '2026-12-10T01:00:00.000Z' }, SCOPE);
+    enqueueOfflineOpeningCash({ amount: 200000, note: 'Toko B', opened_by: 'Rina', date: '2026-12-10T01:00:00.000Z' }, { storeId: 'store_other', userId: USER });
+    enqueueOfflineOpeningCash({ amount: 300000, note: 'Akun lain', opened_by: 'Budi', date: '2026-12-10T01:00:00.000Z' }, { storeId: STORE, userId: 'user_budi' });
+    const send = vi.fn().mockResolvedValue(undefined);
+
+    await flushOfflineOpeningCash(STORE, USER, send);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({ amount: 100000, note: 'Toko A' });
+    expect(send.mock.calls[0][0]).not.toHaveProperty('storeId');
+    expect(getOfflineOpeningCash().map((entry) => entry.note)).toEqual(['Toko B', 'Akun lain']);
+    expect(getOfflineOpeningCash(SCOPE)).toEqual([]);
+
+    // The other store's entry goes out only once its account opens that store again.
+    await flushOfflineOpeningCash('store_other', USER, send);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][0]).toMatchObject({ amount: 200000, note: 'Toko B' });
+    expect(getOfflineOpeningCash().map((entry) => entry.note)).toEqual(['Akun lain']);
+  });
+
+  it('stores the store and account with an entry saved offline from the dialog', async () => {
+    useStore.setState({ isOnline: false });
+    const toast = { showToast: vi.fn() };
+    render(<DailyOpeningModal cashierName="Rina" userId={USER} toast={toast} onDone={vi.fn()} />);
+
+    fireEvent.change(screen.getByPlaceholderText('0'), { target: { value: '150000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Simpan Saldo/ }));
+    await nextTick();
+
+    expect(getOfflineOpeningCash()).toEqual([expect.objectContaining({ amount: 150000, storeId: STORE, userId: USER })]);
   });
 
   it('does not show the demo account an offline save', async () => {
@@ -247,6 +283,50 @@ describe('replayed delete of a row that is already gone', () => {
     expect(useStore.getState().syncStatus).toBe('sync_success');
   });
 
+  it('cancels a create still queued on the device when its delete finds no row', async () => {
+    queueWrites([
+      { table: 'inventory', op: 'insert', data: { id: 'inv_tmp', store_id: STORE, name: 'Oat' } },
+      { table: 'inventory', op: 'delete', id: 'inv_tmp', data: {} },
+    ]);
+    vi.mocked(createInventoryItem).mockRejectedValueOnce(new ApiError('Server sedang sibuk.', 503));
+    vi.mocked(removeInventoryItem).mockRejectedValueOnce(new ApiError('Bahan baku tidak ditemukan.', 404));
+
+    await useStore.getState().flushPending();
+    await useStore.getState().flushPending();
+
+    expect(createInventoryItem).toHaveBeenCalledTimes(1);
+    expect(getPendingWrites(STORE)).toEqual([]);
+    expect(await readOfflineOutbox(STORE)).toEqual([]);
+  });
+
+  it('cancels a create parked in the sync center when its delete finds no row', async () => {
+    queueWrites([{ table: 'inventory', op: 'insert', data: { id: 'inv_tmp', store_id: STORE, name: '' } }]);
+    vi.mocked(createInventoryItem).mockRejectedValueOnce(new ApiError('Nama bahan wajib diisi.', 400));
+    await useStore.getState().flushPending();
+    expect((await readOfflineOutbox(STORE))[0]).toMatchObject({ operation: 'legacy.pending_write', sync_status: 'conflicted' });
+
+    queueWrites([{ table: 'inventory', op: 'delete', id: 'inv_tmp', data: {} }]);
+    vi.mocked(removeInventoryItem).mockRejectedValueOnce(new ApiError('Bahan baku tidak ditemukan.', 404));
+    await useStore.getState().flushPending();
+
+    expect(getPendingWrites(STORE)).toEqual([]);
+    expect(await readOfflineOutbox(STORE)).toEqual([]);
+    expect(createInventoryItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps writes for other rows when a delete finds no row', async () => {
+    queueWrites([
+      { table: 'inventory', op: 'update', id: 'inv_keep', data: { name: 'Gula' } },
+      { table: 'inventory', op: 'delete', id: 'inv_gone', data: {} },
+    ]);
+    vi.mocked(updateInventoryItem).mockRejectedValueOnce(new ApiError('Server sedang sibuk.', 503));
+    vi.mocked(removeInventoryItem).mockRejectedValueOnce(new ApiError('Bahan baku tidak ditemukan.', 404));
+
+    await useStore.getState().flushPending();
+
+    expect(getPendingWrites(STORE)).toEqual([{ table: 'inventory', op: 'update', id: 'inv_keep', data: { name: 'Gula' } }]);
+  });
+
   it('still shows a 404 on update for a check', async () => {
     queueWrites([{ table: 'inventory', op: 'update', id: 'inv_gone', data: { name: 'Oat' } }]);
     vi.mocked(updateInventoryItem).mockRejectedValueOnce(new ApiError('Bahan baku tidak ditemukan.', 404));
@@ -254,6 +334,45 @@ describe('replayed delete of a row that is already gone', () => {
     await useStore.getState().flushPending();
 
     expect((await readOfflineOutbox(STORE))[0]).toMatchObject({ operation: 'legacy.pending_write', sync_status: 'failed' });
+  });
+});
+
+describe('writes queued while a flush runs', () => {
+  it('keeps opening cash saved offline during the flush', async () => {
+    queueWrites([{ table: 'inventory', op: 'insert', data: { id: 'inv_new', store_id: STORE, name: 'Oat' } }]);
+    vi.mocked(createCashRegister).mockRejectedValueOnce(new ApiError('Tidak bisa terhubung ke server.', 0));
+    vi.mocked(createInventoryItem).mockImplementationOnce(async () => {
+      await useStore.getState().saveCashRegister({ id: 'cash_mid', amount: 50000, note: 'Saldo awal buka toko' });
+      return {} as never;
+    });
+
+    await useStore.getState().flushPending();
+
+    expect(getPendingWrites(STORE)).toEqual([
+      expect.objectContaining({ table: 'cash_register', op: 'insert', data: expect.objectContaining({ id: 'cash_mid', amount: 50000 }) }),
+    ]);
+    expect(useStore.getState().pendingSyncCount).toBe(1);
+  });
+
+  it('keeps a write added while deletes are being sent', async () => {
+    queueWrites([{ table: 'inventory', op: 'delete', id: 'inv_old', data: {} }]);
+    vi.mocked(removeInventoryItem).mockImplementationOnce(async () => {
+      const current = getPendingWrites(STORE);
+      localStorage.setItem(`kpos_pending_writes_${STORE}`, JSON.stringify([...current, { table: 'expenses', op: 'insert', data: { id: 'exp_mid' } }]));
+      return { success: true };
+    });
+
+    await useStore.getState().flushPending();
+
+    expect(getPendingWrites(STORE)).toEqual([{ table: 'expenses', op: 'insert', data: { id: 'exp_mid' } }]);
+  });
+
+  it('merges by keeping additions and honoring removals since the last save', () => {
+    const a = { table: 'inventory', op: 'insert' as const, data: { id: 'a' } };
+    const b = { table: 'inventory', op: 'insert' as const, data: { id: 'b' } };
+    const c = { table: 'expenses', op: 'insert' as const, data: { id: 'c' } };
+    // The flush wants to keep a and b; meanwhile b was cancelled and c was added.
+    expect(mergePendingWrites([a, b], [a, b], [a, c])).toEqual([a, c]);
   });
 });
 

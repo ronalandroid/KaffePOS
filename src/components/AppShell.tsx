@@ -167,11 +167,13 @@ export default function AppShell() {
   // Saldo awal yang dicatat offline baru dihapus dari perangkat setelah server menerimanya.
   // Yang ditolak server pindah ke Pusat Sinkronisasi, tidak hilang.
   const openingFlushInFlight = useRef(false);
+  // Hanya entri milik toko dan akun yang aktif yang dikirim.
+  const openingUserId = user?.id || profile?.id || null;
   useEffect(() => {
-    if (!isOnline || !storeId || openingFlushInFlight.current) return;
-    if (getOfflineOpeningCash().length === 0) return;
+    if (!isOnline || !storeId || !openingUserId || openingFlushInFlight.current) return;
+    if (getOfflineOpeningCash({ storeId, userId: openingUserId }).length === 0) return;
     openingFlushInFlight.current = true;
-    flushOfflineOpeningCash(storeId, (entry) => saveCashRegister(entry))
+    flushOfflineOpeningCash(storeId, openingUserId, (entry) => saveCashRegister(entry))
       .then((refused) => {
         if (refused.length === 0) return;
         const reason = refused[0].replace(/[.\s]+$/, '');
@@ -181,7 +183,7 @@ export default function AppShell() {
         console.error('[AppShell] opening_cash_flush_failed', error);
       })
       .finally(() => { openingFlushInFlight.current = false; });
-  }, [isOnline, storeId, saveCashRegister, showToast]);
+  }, [isOnline, storeId, openingUserId, saveCashRegister, showToast]);
 
   const initDone    = useRef(false);
   const isMounted   = useRef(true);
@@ -773,6 +775,7 @@ export default function AppShell() {
       {showOpening && (
         <DailyOpeningModal
           cashierName={profile?.display_name || profile?.username || 'Kasir'}
+          userId={openingUserId}
           toast={{ showToast }}
           onDone={() => setShowOpening(false)}
         />
