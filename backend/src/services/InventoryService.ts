@@ -13,6 +13,7 @@ import {
 } from '../core';
 import { randomUUID } from 'node:crypto';
 import { calculateRestock } from '../lib/stockRestock';
+import { resolveReplayedInsert } from '../lib/idempotentInsert';
 
 const STOCK_EPSILON = 1e-6;
 
@@ -57,7 +58,7 @@ export class InventoryService {
   static async createInventoryItem(payload: Record<string, any>, userId: string) {
     const result = await withTransaction(async (client) => {
       await assertStoreOwned(client, payload.store_id, userId);
-      return client.query(
+      const inserted = await client.query(
         `
           insert into public.inventory (
             id, store_id, name, sku, stock, unit, base_unit, purchase_unit, conversion_ratio, min_stock, cost_per_unit, is_active
@@ -65,6 +66,7 @@ export class InventoryService {
             coalesce($1, gen_random_uuid()),
             $2, $3, $4, $5, $6, coalesce($7, $6), coalesce($8, $6), coalesce($9, 1), $10, $11, coalesce($12, true)
           )
+          on conflict (id) do nothing
           returning ${inventoryColumns}
         `,
         [
@@ -82,8 +84,18 @@ export class InventoryService {
           payload.is_active ?? true,
         ],
       );
+      if (inserted.rows[0]) return inserted.rows[0];
+      // Offline replay of a create that was already stored. Stock is not compared: sales
+      // may have used it since.
+      return resolveReplayedInsert(client, {
+        table: 'inventory',
+        columns: inventoryColumns,
+        id: payload.id,
+        storeId: payload.store_id,
+        expected: { name: payload.name, unit: payload.unit },
+      });
     });
-    return normalizeInventory(result.rows[0]);
+    return normalizeInventory(result);
   }
 
   /**
@@ -268,13 +280,14 @@ export class InventoryService {
         }
       }
 
-      return client.query(
+      const inserted = await client.query(
         `
           insert into public.inventory_unit_conversions (
             id, store_id, ingredient_id, from_unit, to_unit, ratio, is_active
           ) values (
             coalesce($1, gen_random_uuid()), $2, $3, $4, $5, $6, coalesce($7, true)
           )
+          on conflict (id) do nothing
           returning ${stockUnitConversionColumns}
         `,
         [
@@ -287,8 +300,21 @@ export class InventoryService {
           payload.is_active ?? true,
         ],
       );
+      if (inserted.rows[0]) return inserted.rows[0];
+      return resolveReplayedInsert(client, {
+        table: 'inventory_unit_conversions',
+        columns: stockUnitConversionColumns,
+        id: payload.id,
+        storeId: payload.store_id,
+        expected: {
+          ingredient_id: payload.ingredient_id ?? null,
+          from_unit: payload.from_unit,
+          to_unit: payload.to_unit,
+          ratio: payload.ratio,
+        },
+      });
     });
-    return normalizeStockUnitConversion(result.rows[0]);
+    return normalizeStockUnitConversion(result);
   }
 
   static async updateUnitConversion(conversionId: string, body: Record<string, unknown>, userId: string) {

@@ -48,8 +48,8 @@ import {
 import { useModalBehavior } from '@/hooks/useModalBehavior';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { trackOpsEvent } from '@/lib/opsMetrics';
-import { ORDER_TYPE_META, buildPosOrderIdentity, fRp, getPaymentMessage, makeIdempotencyKey, type PaymentPhase } from './posHelpers';
-import { POS_QRIS_DISABLED_MESSAGE, POS_QRIS_ENABLED } from '@/lib/posPayments';
+import { ORDER_TYPE_META, buildPosOrderIdentity, buildWhatsAppReceiptText, fRp, getPaymentMessage, makeIdempotencyKey, type PaymentPhase } from './posHelpers';
+import { POS_QRIS_DISABLED_MESSAGE, getPosQrisStartDecision } from '@/lib/posPayments';
 import { makeClientUuid } from '@/store/cache';
 
 interface Props {
@@ -576,11 +576,13 @@ export default function POSTab({ toast, profile, subscriptionAccess }: Props) {
       setPaymentPhase('idle');
       setPaymentStatus(null);
       if (method === 'QRIS') {
-        if (!POS_QRIS_ENABLED) {
+        // Nothing is recorded as a payment start unless a payment is actually created.
+        const qrisDecision = getPosQrisStartDecision({ isOnline });
+        if (qrisDecision === 'disabled') {
           toast.showToast(POS_QRIS_DISABLED_MESSAGE, 'warning');
           return;
         }
-        if (!isOnline) {
+        if (qrisDecision === 'offline') {
           toast.showToast(getOfflinePaymentBlockedMessage('QRIS'), 'warning');
           return;
         }
@@ -776,18 +778,9 @@ export default function POSTab({ toast, profile, subscriptionAccess }: Props) {
   const shareReceiptToWhatsApp = useCallback(() => {
     const tx = lastTx;
     if (!tx) return;
-    const lines = [
-      `Struk ${storeSettings?.store_name || 'KaffePOS'}`,
-      `No: ${tx.id}`,
-      tx.customer_name ? `Pelanggan: ${tx.customer_name}` : null,
-      '',
-      ...tx.items.map((item: any) => `${item.qty}x ${item.name} - ${fRp(item.subtotal)}`),
-      '',
-      `Total: ${fRp(tx.total)}`,
-      `Bayar: ${tx.method}`,
-      'Terima kasih.',
-    ].filter(Boolean);
-    window.open(`https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
+    // The customer sees the short order number, never the internal UUID.
+    const text = buildWhatsAppReceiptText(tx, storeSettings?.store_name);
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
   }, [lastTx, storeSettings?.store_name]);
 
   return (

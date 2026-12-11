@@ -172,10 +172,12 @@ export default function AppShell() {
       // Sync semua antrian di background
       localStorage.removeItem(OFFLINE_KEY);
       queue.forEach((entry:any) => {
-        saveCashRegister(entry as Partial<any>).catch(() => {});
+        saveCashRegister(entry as Partial<any>).catch((error: unknown) => {
+          showToast(`Saldo awal yang dicatat offline belum tersimpan. ${normalizeUserFacingError(error, 'Catat ulang saldo awal di Buka Shift.')}`, 'error');
+        });
       });
     } catch { /* ignore */ }
-  }, [isOnline, saveCashRegister]);
+  }, [isOnline, saveCashRegister, showToast]);
 
   const initDone    = useRef(false);
   const isMounted   = useRef(true);

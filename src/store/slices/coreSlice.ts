@@ -41,6 +41,7 @@ import { mergeById, sortKitchenOrders } from '../merge';
 import { recentlyInserted } from '../dedupe';
 import { updateSyncIndicators } from '../sync';
 import { getLiveConnectivity, initialState } from '../defaults';
+import { assertDemoWriteAllowed } from '@/lib/demoAccount';
 
 // Dedupes concurrent loadAll() calls per store id (one in-flight promise each).
 const loadAllPromises = new Map<string, Promise<void>>();
@@ -230,6 +231,7 @@ export const createCoreSlice: AppSlice<CoreSlice> = (set, get) => ({
   },
 
   saveStoreSettings: async (settings) => {
+    assertDemoWriteAllowed();
     const { storeId, storeSettings } = get();
     if (!storeId) throw new Error('Store belum dimuat');
     try {

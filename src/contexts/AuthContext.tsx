@@ -24,6 +24,7 @@ import { normalizeUserFacingError } from '@/lib/errorMessages';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { trackOpsEvent } from '@/lib/opsMetrics';
 import { useStore } from '@/hooks/useStore';
+import { isDemoAccountEmail, setDemoSession } from '@/lib/demoAccount';
 
 type AuthCtx = {
   user: AuthUser | null;
@@ -154,6 +155,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       console.error('[Auth] refreshProfile failed', error);
     }
   }, [user?.id]);
+
+  // The public demo is view-only: the store slices refuse writes while this is set.
+  const signedInEmail = user?.email ?? profile?.email ?? null;
+  useEffect(() => {
+    setDemoSession(isDemoAccountEmail(signedInEmail));
+  }, [signedInEmail]);
 
   useEffect(() => {
     mounted.current = true;

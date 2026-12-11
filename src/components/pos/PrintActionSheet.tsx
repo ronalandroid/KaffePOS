@@ -140,7 +140,9 @@ async function generateReceiptPDFBase64(tx:any, storeSettings:any): Promise<stri
 async function sharePDFToWhatsApp(tx:any, storeSettings:any): Promise<void> {
   const base64 = await generateReceiptPDFBase64(tx, storeSettings);
   const dateStr = new Date(tx.date).toISOString().slice(0, 10).replace(/-/g, '');
-  const fileName = `Struk_${tx.id}_${dateStr}.pdf`;
+  // The file name shows in the customer's chat, so it carries the order number, not the UUID.
+  const receiptNumber = getTransactionDisplayNumber(tx).replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  const fileName = `Struk_${receiptNumber}_${dateStr}.pdf`;
 
   // Simpan ke cache direktori (tidak butuh izin)
   await Filesystem.writeFile({

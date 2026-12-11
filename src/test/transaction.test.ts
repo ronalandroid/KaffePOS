@@ -501,6 +501,49 @@ describe('Transaction Flow (useStore)', () => {
     expect(useStore.getState().inventory.find((item) => item.id === 'inv_milk')?.stock).toBe(9);
   });
 
+  it('restock yang jawabannya hilang memakai restock_id yang sama saat disimpan ulang', async () => {
+    const milk = { id: 'inv_milk', store_id: 'store_123', name: 'Susu', stock: 10, unit: 'L', min_stock: 2, cost_per_unit: 20000 } as any;
+    useStore.setState({ inventory: [milk] });
+    // The server applied the restock, but the answer never reached the device.
+    vi.mocked(restockInventoryItem).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    await expect(
+      useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 100000 } as any),
+    ).rejects.toThrow();
+    expect(useStore.getState().inventory[0].stock).toBe(10);
+
+    vi.mocked(restockInventoryItem).mockResolvedValueOnce({ ...milk, stock: 15 });
+    vi.mocked(createExpense).mockResolvedValueOnce({ id: 'exp_1' } as any);
+    await useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 100000 } as any);
+
+    const firstId = vi.mocked(restockInventoryItem).mock.calls[0][1].restock_id;
+    const retryId = vi.mocked(restockInventoryItem).mock.calls[1][1].restock_id;
+    expect(retryId).toBe(firstId);
+    expect(useStore.getState().inventory[0].stock).toBe(15);
+    expect(createExpense).toHaveBeenCalledTimes(1);
+
+    // Once confirmed, the next restock of the same amount is a new one.
+    vi.mocked(restockInventoryItem).mockResolvedValueOnce({ ...milk, stock: 20 });
+    vi.mocked(createExpense).mockResolvedValueOnce({ id: 'exp_2' } as any);
+    await useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 100000 } as any);
+    expect(vi.mocked(restockInventoryItem).mock.calls[2][1].restock_id).not.toBe(firstId);
+  });
+
+  it('restock yang ditolak server tidak menyimpan restock_id untuk dipakai ulang', async () => {
+    const milk = { id: 'inv_milk', store_id: 'store_123', name: 'Susu', stock: 10, unit: 'L', min_stock: 2, cost_per_unit: 20000 } as any;
+    useStore.setState({ inventory: [milk] });
+    vi.mocked(restockInventoryItem).mockRejectedValueOnce(new ApiError('Bahan baku tidak ditemukan.', 404));
+    await expect(
+      useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 0 } as any),
+    ).rejects.toThrow();
+
+    vi.mocked(restockInventoryItem).mockResolvedValueOnce({ ...milk, stock: 15 });
+    await useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 0 } as any);
+
+    expect(vi.mocked(restockInventoryItem).mock.calls[1][1].restock_id)
+      .not.toBe(vi.mocked(restockInventoryItem).mock.calls[0][1].restock_id);
+  });
+
   it('edit bahan hanya mengirim stok bila diubah, beserta stok yang dimuat perangkat', async () => {
     useStore.setState({
       inventory: [{ id: 'inv_milk', store_id: 'store_123', name: 'Susu', stock: 10, unit: 'L', min_stock: 2, cost_per_unit: 20000 } as any],

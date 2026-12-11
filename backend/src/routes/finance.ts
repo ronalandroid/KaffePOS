@@ -18,6 +18,7 @@ import {
   cashRegisterColumns,
 } from '../core';
 import { hasPermission } from '../lib/accessControl';
+import { resolveReplayedInsert } from '../lib/idempotentInsert';
 
 const router = Router();
 const storeIdSchema = z.string().uuid();
@@ -93,9 +94,9 @@ router.post('/api/expenses', requirePermission('can_use_pos'), async (req, res, 
     if (payload.source === 'inventory' && !hasPermission(req.authUser!.role, 'can_manage_inventory')) {
       throw new ApiError(403, 'Akses tidak diizinkan untuk role akun ini.');
     }
-    const result = await withTransaction(async (client) => {
+    const { row, replayed } = await withTransaction(async (client) => {
       await assertStoreOwned(client, payload.store_id, req.authUser!.id);
-      return client.query(
+      const inserted = await client.query(
         `
           insert into public.expenses (
             id, store_id, date, description, amount, category, cashier, source
@@ -103,6 +104,7 @@ router.post('/api/expenses', requirePermission('can_use_pos'), async (req, res, 
             coalesce($1, gen_random_uuid()),
             $2, coalesce($3::timestamptz, now()), $4, $5, $6, $7, $8
           )
+          on conflict (id) do nothing
           returning ${expenseColumns}
         `,
         [
@@ -116,9 +118,25 @@ router.post('/api/expenses', requirePermission('can_use_pos'), async (req, res, 
           payload.source,
         ],
       );
+      if (inserted.rows[0]) return { row: inserted.rows[0], replayed: false };
+      // An offline replay whose first attempt was stored: same data is a success.
+      const existing = await resolveReplayedInsert(client, {
+        table: 'expenses',
+        columns: expenseColumns,
+        id: payload.id,
+        storeId: payload.store_id,
+        expected: {
+          date: payload.date,
+          description: payload.description,
+          amount: Math.round(payload.amount),
+          category: payload.category,
+          source: payload.source,
+        },
+      });
+      return { row: existing, replayed: true };
     });
 
-    res.status(201).json(result.rows[0]);
+    res.status(replayed ? 200 : 201).json(row);
   } catch (error) {
     next(error);
   }
@@ -178,9 +196,9 @@ router.get('/api/cash-flow', async (req, res, next) => {
 router.post('/api/cash-flow', requirePermission('can_use_pos'), async (req, res, next) => {
   try {
     const payload = cashFlowWriteSchema.parse(req.body);
-    const result = await withTransaction(async (client) => {
+    const { row, replayed } = await withTransaction(async (client) => {
       await assertStoreOwned(client, payload.store_id, req.authUser!.id);
-      return client.query(
+      const inserted = await client.query(
         `
           insert into public.cash_flow (
             id, store_id, date, type, amount, description, cashier
@@ -188,6 +206,7 @@ router.post('/api/cash-flow', requirePermission('can_use_pos'), async (req, res,
             coalesce($1, gen_random_uuid()),
             $2, coalesce($3::timestamptz, now()), $4, $5, $6, $7
           )
+          on conflict (id) do nothing
           returning ${cashFlowColumns}
         `,
         [
@@ -200,9 +219,22 @@ router.post('/api/cash-flow', requirePermission('can_use_pos'), async (req, res,
           payload.cashier ?? null,
         ],
       );
+      if (inserted.rows[0]) return { row: inserted.rows[0], replayed: false };
+      const existing = await resolveReplayedInsert(client, {
+        table: 'cash_flow',
+        columns: cashFlowColumns,
+        id: payload.id,
+        storeId: payload.store_id,
+        expected: {
+          date: payload.date,
+          type: payload.type,
+          amount: Math.round(payload.amount),
+        },
+      });
+      return { row: existing, replayed: true };
     });
 
-    res.status(201).json(result.rows[0]);
+    res.status(replayed ? 200 : 201).json(row);
   } catch (error) {
     next(error);
   }
@@ -235,9 +267,9 @@ router.get('/api/cash-register', async (req, res, next) => {
 router.post('/api/cash-register', async (req, res, next) => {
   try {
     const payload = cashRegisterWriteSchema.parse(req.body);
-    const result = await withTransaction(async (client) => {
+    const { row, replayed } = await withTransaction(async (client) => {
       await assertStoreOwned(client, payload.store_id, req.authUser!.id);
-      return client.query(
+      const inserted = await client.query(
         `
           insert into public.cash_register (
             id, store_id, date, amount, note, opened_by
@@ -245,6 +277,7 @@ router.post('/api/cash-register', async (req, res, next) => {
             coalesce($1, gen_random_uuid()),
             $2, coalesce($3::timestamptz, now()), $4, $5, $6
           )
+          on conflict (id) do nothing
           returning ${cashRegisterColumns}
         `,
         [
@@ -256,9 +289,22 @@ router.post('/api/cash-register', async (req, res, next) => {
           payload.opened_by,
         ],
       );
+      if (inserted.rows[0]) return { row: inserted.rows[0], replayed: false };
+      // The amount is left out: today's opening cash may have been corrected since.
+      const existing = await resolveReplayedInsert(client, {
+        table: 'cash_register',
+        columns: cashRegisterColumns,
+        id: payload.id,
+        storeId: payload.store_id,
+        expected: {
+          date: payload.date,
+          opened_by: payload.opened_by,
+        },
+      });
+      return { row: existing, replayed: true };
     });
 
-    res.status(201).json(result.rows[0]);
+    res.status(replayed ? 200 : 201).json(row);
   } catch (error) {
     next(error);
   }

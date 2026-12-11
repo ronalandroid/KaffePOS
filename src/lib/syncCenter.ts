@@ -35,7 +35,26 @@ const STATUS_LABELS: Record<OfflineSyncStatus, string> = {
   resolved: 'Sudah ditandai beres',
 };
 
-export function getOperationLabel(operation: OfflineOperationType) {
+const LEGACY_TABLE_LABELS: Record<string, string> = {
+  menu_items: 'Menu',
+  inventory: 'Bahan baku',
+  inventory_unit_conversions: 'Konversi satuan',
+  expenses: 'Pengeluaran',
+  cash_flow: 'Kas masuk atau keluar',
+  cash_register: 'Modal kas',
+  stores: 'Profil toko',
+};
+
+const LEGACY_OP_SUFFIX: Record<string, string> = {
+  update: ' (perubahan)',
+  delete: ' (hapus)',
+};
+
+export function getOperationLabel(operation: OfflineOperationType, payload?: Record<string, unknown>) {
+  if (operation === 'legacy.pending_write' && payload) {
+    const table = LEGACY_TABLE_LABELS[String(payload.table)];
+    if (table) return `${table}${LEGACY_OP_SUFFIX[String(payload.op)] ?? ''}`;
+  }
   return OPERATION_LABELS[operation] ?? 'Data operasional';
 }
 
@@ -78,7 +97,7 @@ export function buildSyncCenterItems(items: OfflineOutboxItem[], roleInput: unkn
     })
     .map((item) => ({
       id: item.id,
-      operationLabel: getOperationLabel(item.operation),
+      operationLabel: getOperationLabel(item.operation, item.payload),
       statusLabel: STATUS_LABELS[item.sync_status],
       tone: getTone(item.sync_status),
       detail: buildHumanDetail(item, role),

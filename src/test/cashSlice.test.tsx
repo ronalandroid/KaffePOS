@@ -8,7 +8,10 @@ import {
   createExpense,
   updateCashRegisterEntry,
 } from '@/lib/backendApi';
-import { getPendingWrites, isRetryableSyncError } from '@/store/sync';
+import { classifySyncFailure, getPendingWrites, isRetryableSyncError } from '@/store/sync';
+import { clearOfflineOutbox, readOfflineOutbox, resetOfflineQueueRuntimeForTests } from '@/lib/offlineQueue';
+import { buildSyncCenterItems } from '@/lib/syncCenter';
+import { DEMO_VIEW_ONLY_MESSAGE, isDemoAccountEmail, setDemoSession } from '@/lib/demoAccount';
 import PosShiftModal from '@/components/pos/PosShiftModal';
 import type { CashRegister } from '@/types';
 
@@ -26,9 +29,19 @@ vi.mock('@/lib/backendApi', async (importOriginal) => {
 
 const STORE = 'store_cash';
 
-beforeEach(() => {
+const globalToasts: string[] = [];
+const collectToast = (event: Event) => globalToasts.push((event as CustomEvent<{ message: string }>).detail.message);
+window.addEventListener('kaffepos-toast', collectToast);
+
+const nextTick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+beforeEach(async () => {
   vi.clearAllMocks();
   localStorage.clear();
+  globalToasts.length = 0;
+  setDemoSession(false);
+  resetOfflineQueueRuntimeForTests();
+  await clearOfflineOutbox(STORE);
   useStore.setState({
     storeId: STORE,
     isOnline: true,
@@ -56,6 +69,17 @@ describe('isRetryableSyncError', () => {
 });
 
 describe('cash slice offline fallback', () => {
+  it('leaves the error message to the caller, so a refused write shows one toast', async () => {
+    vi.mocked(createCashFlow).mockRejectedValueOnce(new ApiError('Akses tidak diizinkan untuk role akun ini.', 403));
+    vi.mocked(createExpense).mockRejectedValueOnce(new ApiError('Jumlah tidak valid.', 400));
+
+    await expect(useStore.getState().saveCashFlow({ type: 'out', amount: 1000 })).rejects.toThrow();
+    await expect(useStore.getState().saveExpense({ amount: 1000, description: 'Es' })).rejects.toThrow();
+    await nextTick();
+
+    expect(globalToasts).toEqual([]);
+  });
+
   it('shows a 403 on kas keluar instead of saving it offline', async () => {
     vi.mocked(createCashFlow).mockRejectedValueOnce(new ApiError('Akses tidak diizinkan untuk role akun ini.', 403));
 
@@ -100,19 +124,117 @@ describe('cash slice offline fallback', () => {
   });
 });
 
+describe('classifySyncFailure', () => {
+  it('keeps temporary refusals for another try and parks refused data for the user', () => {
+    expect(classifySyncFailure(new ApiError('Tidak bisa terhubung ke server.', 0))).toBe('retry');
+    expect(classifySyncFailure(new ApiError('Sesi berakhir.', 401))).toBe('retry');
+    expect(classifySyncFailure(new ApiError('Akun kasir nonaktif.', 403))).toBe('attention');
+    expect(classifySyncFailure(new ApiError('Origin tidak diizinkan.', 403))).toBe('attention');
+    expect(classifySyncFailure(new ApiError('Data tidak ditemukan.', 404))).toBe('attention');
+    expect(classifySyncFailure(new ApiError('Jumlah tidak valid.', 400))).toBe('rejected');
+    expect(classifySyncFailure(new ApiError('Data sudah ada.', 409))).toBe('rejected');
+    expect(classifySyncFailure(new ApiError(DEMO_VIEW_ONLY_MESSAGE, 403))).toBe('rejected');
+  });
+});
+
 describe('flushPending', () => {
-  it('drops writes the server refuses and keeps the ones that failed on the network', async () => {
+  it('keeps writes the server refuses on the device and in the sync center', async () => {
     localStorage.setItem(`kpos_pending_writes_${STORE}`, JSON.stringify([
       { table: 'cash_register', op: 'insert', data: { id: 'a', date: '2026-12-11', amount: 1 } },
       { table: 'cash_flow', op: 'insert', data: { id: 'b', amount: 1 } },
+      { table: 'expenses', op: 'insert', data: { id: 'c', amount: -1 } },
     ]));
-    vi.mocked(createCashRegister).mockRejectedValueOnce(new ApiError('Akses tidak diizinkan.', 403));
+    vi.mocked(createCashRegister).mockRejectedValueOnce(new ApiError('Akun kasir nonaktif. Hubungi owner.', 403));
     vi.mocked(createCashFlow).mockRejectedValueOnce(new ApiError('Tidak bisa terhubung ke server.', 0));
+    vi.mocked(createExpense).mockRejectedValueOnce(new ApiError('Jumlah harus lebih dari 0.', 400));
 
     await useStore.getState().flushPending();
 
+    // The network failure stays queued as before.
     expect(getPendingWrites(STORE)).toEqual([expect.objectContaining({ table: 'cash_flow' })]);
+    const outbox = await readOfflineOutbox(STORE);
+    const register = outbox.find((item) => (item.payload as { table?: string }).table === 'cash_register');
+    const expense = outbox.find((item) => (item.payload as { table?: string }).table === 'expenses');
+    // An inactive cashier can be reactivated: kept and retried on the next sync.
+    expect(register).toMatchObject({ operation: 'legacy.pending_write', sync_status: 'failed', last_error: expect.stringContaining('nonaktif') });
+    // Refused data waits for the user instead of being deleted.
+    expect(expense).toMatchObject({ operation: 'legacy.pending_write', sync_status: 'conflicted' });
     expect(useStore.getState().syncStatus).toBe('sync_failed');
+    expect(globalToasts.join(' ')).toContain('Pusat Sinkronisasi');
+
+    const views = buildSyncCenterItems(outbox, 'owner');
+    expect(views.map((view) => view.operationLabel)).toEqual(expect.arrayContaining(['Modal kas', 'Pengeluaran']));
+  });
+
+  it('sends a parked write again when it is retried and the cashier is active again', async () => {
+    localStorage.setItem(`kpos_pending_writes_${STORE}`, JSON.stringify([
+      { table: 'cash_register', op: 'insert', data: { id: 'a', amount: 1 } },
+    ]));
+    vi.mocked(createCashRegister).mockRejectedValueOnce(new ApiError('Akun kasir nonaktif.', 403));
+    await useStore.getState().flushPending();
+
+    vi.mocked(createCashRegister).mockResolvedValueOnce({ id: 'a' } as unknown as CashRegister);
+    await useStore.getState().flushPending();
+
+    expect(createCashRegister).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(createCashRegister).mock.calls[1][0]).toMatchObject({ id: 'a' });
+    expect((await readOfflineOutbox(STORE)).filter((item) => item.sync_status !== 'resolved')).toEqual([]);
+  });
+});
+
+describe('demo account', () => {
+  it('recognises both demo logins', () => {
+    expect(isDemoAccountEmail('demo@kaffepos.my.id')).toBe(true);
+    expect(isDemoAccountEmail(' Kasir@KaffePOS.my.id ')).toBe(true);
+    expect(isDemoAccountEmail('owner@kafe.id')).toBe(false);
+  });
+
+  it('refuses cash, expense and sale writes up front instead of saving them offline', async () => {
+    setDemoSession(true);
+    useStore.setState({ isOnline: false });
+
+    await expect(useStore.getState().saveCashFlow({ type: 'in', amount: 5000 })).rejects.toThrow(DEMO_VIEW_ONLY_MESSAGE);
+    await expect(useStore.getState().saveExpense({ amount: 5000, description: 'Es' })).rejects.toThrow(DEMO_VIEW_ONLY_MESSAGE);
+    await expect(useStore.getState().saveTransaction({
+      id: '0d9c8b7a-6f5e-4d3c-8b2a-19f8e7d6c5b4',
+      items: [], subtotal: 0, discount: 0, tax: 0, cogs: 0, paid: 0, change: 0,
+      method: 'Tunai', is_void: false, total: 0, date: new Date().toISOString(),
+    } as never)).rejects.toThrow(DEMO_VIEW_ONLY_MESSAGE);
+
+    expect(createCashFlow).not.toHaveBeenCalled();
+    expect(useStore.getState().cashFlow).toEqual([]);
+    expect(useStore.getState().transactions).toEqual([]);
+    expect(getPendingWrites(STORE)).toEqual([]);
+    expect(await readOfflineOutbox(STORE)).toEqual([]);
+  });
+
+  it('parks writes queued before the demo check instead of retrying them forever', async () => {
+    localStorage.setItem(`kpos_pending_writes_${STORE}`, JSON.stringify([
+      { table: 'cash_flow', op: 'insert', data: { id: 'b', amount: 1 } },
+    ]));
+    setDemoSession(true);
+
+    await useStore.getState().flushPending();
+    await useStore.getState().flushPending();
+
+    expect(createCashFlow).not.toHaveBeenCalled();
+    expect(getPendingWrites(STORE)).toEqual([]);
+    const outbox = await readOfflineOutbox(STORE);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]).toMatchObject({ sync_status: 'conflicted', last_error: DEMO_VIEW_ONLY_MESSAGE });
+  });
+
+  it('parks a queued demo write the server refuses even before the device knows it is a demo', async () => {
+    localStorage.setItem(`kpos_pending_writes_${STORE}`, JSON.stringify([
+      { table: 'cash_flow', op: 'insert', data: { id: 'b', amount: 1 } },
+    ]));
+    vi.mocked(createCashFlow).mockRejectedValueOnce(new ApiError(DEMO_VIEW_ONLY_MESSAGE, 403));
+
+    await useStore.getState().flushPending();
+    await useStore.getState().flushPending();
+
+    expect(createCashFlow).toHaveBeenCalledTimes(1);
+    expect((await readOfflineOutbox(STORE))[0]).toMatchObject({ sync_status: 'conflicted' });
   });
 });
 
@@ -144,5 +266,9 @@ describe('PosShiftModal opening cash', () => {
       'error',
     ));
     expect(getPendingWrites(STORE)).toEqual([]);
+    // One message only: the store does not show its own toast on top of the modal's.
+    await nextTick();
+    expect(toast.showToast).toHaveBeenCalledTimes(1);
+    expect(globalToasts).toEqual([]);
   });
 });

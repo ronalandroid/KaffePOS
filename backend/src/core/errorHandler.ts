@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { ApiError, log, serializeError, getSafeApiErrorMessage } from './errors';
 import { KitchenStatusError } from '../lib/kitchenStatus';
 import { redactUrlSecrets } from '../lib/redactUrl';
+import { UNIQUE_CONFLICT_MESSAGE, isUniqueViolation } from '../lib/idempotentInsert';
 import { captureBackendException } from './errorTracking';
 import {
   createErrorResponse,
@@ -154,6 +155,21 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
     });
 
     res.status(bodyParserError.status).json(createErrorResponse('BAD_REQUEST', bodyParserError.message));
+    return;
+  }
+
+  // A unique constraint the route did not resolve itself (insert routes return an identical
+  // replay as success). The data clashes with a stored row; retrying will not change that,
+  // so answer 409 instead of a 500 that offline sync would retry forever.
+  if (isUniqueViolation(error)) {
+    log('warn', 'request.unique_violation', {
+      requestId: req.requestId ?? null,
+      method: req.method,
+      path: redactUrlSecrets(req.originalUrl),
+      constraint: (error as { constraint?: unknown }).constraint ?? null,
+    });
+
+    res.status(409).json(createErrorResponse('CONFLICT', UNIQUE_CONFLICT_MESSAGE));
     return;
   }
 

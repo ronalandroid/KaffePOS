@@ -14,3 +14,16 @@ const ALL_POS_PAYMENT_METHODS: PosPaymentMethodId[] = ['Tunai', 'QRIS', 'Transfe
 export function getAvailablePosPaymentMethods(qrisEnabled = POS_QRIS_ENABLED): PosPaymentMethodId[] {
   return ALL_POS_PAYMENT_METHODS.filter((method) => method !== 'QRIS' || qrisEnabled);
 }
+
+export type PosQrisStartDecision = 'disabled' | 'offline' | 'start';
+
+/**
+ * Whether a QRIS tap may start a payment. Only 'start' creates a payment and records the
+ * payment_started analytics and ops events; a tap that can never succeed must not be
+ * counted as a payment attempt.
+ */
+export function getPosQrisStartDecision(input: { isOnline: boolean; qrisEnabled?: boolean }): PosQrisStartDecision {
+  if (!(input.qrisEnabled ?? POS_QRIS_ENABLED)) return 'disabled';
+  if (!input.isOnline) return 'offline';
+  return 'start';
+}

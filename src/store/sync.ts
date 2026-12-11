@@ -31,11 +31,16 @@ import {
 import {
   deriveConnectivityMode,
   getOfflineOutboxSummary,
+  isConflictError,
   OFFLINE_OUTBOX_EVENT,
+  parkOfflineOperation,
   processOfflineOutbox,
+  type OfflineOperationType,
+  type OfflineOutboxItem,
 } from '@/lib/offlineQueue';
+import { assertDemoWriteAllowed, isDemoViewOnlyError } from '@/lib/demoAccount';
 import { getPendingWritesKey } from '@/utils/sessionIsolation';
-import { persistCache, saveChallengesToLS, saveKitchenToLS, saveSettingsToLS } from './cache';
+import { makeClientUuid, persistCache, saveChallengesToLS, saveKitchenToLS, saveSettingsToLS } from './cache';
 import { mergeKitchenOrder } from './merge';
 import { markInserted } from './dedupe';
 import type { KitchenOrder, KitchenOrderStatus, StoreSettings, Transaction } from '@/types';
@@ -53,6 +58,24 @@ export function isRetryableSyncError(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
   const { status } = error;
   return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
+}
+
+/**
+ * What to do with a queued write the server did not accept:
+ * - retry: no connection, expired session, rate limit or server error. Keep it queued.
+ * - attention: a refusal that can clear by itself (cashier inactive or not linked to an
+ *   outlet, CORS, not found yet). Keep it, show it in the sync center, retry next sync.
+ * - rejected: the data itself was refused (validation, duplicate, plan limit, demo).
+ *   Keep it in the sync center as "Perlu dicek" until the user retries or dismisses it.
+ * Nothing the user recorded is deleted without them seeing it first.
+ */
+export type SyncFailureKind = 'retry' | 'attention' | 'rejected';
+
+export function classifySyncFailure(error: unknown): SyncFailureKind {
+  if (isDemoViewOnlyError(error)) return 'rejected';
+  if (isRetryableSyncError(error)) return 'retry';
+  if (isConflictError(error)) return 'rejected';
+  return 'attention';
 }
 
 export function getPendingWrites(storeId: string | null): PendingWrite[] {
@@ -104,6 +127,48 @@ export async function updateSyncIndicators(storeId: string | null, options: { sy
   });
 }
 
+type OutboxHandlers = Partial<Record<OfflineOperationType, (item: OfflineOutboxItem) => Promise<void>>>;
+
+/**
+ * A demo session never reaches the server: each queued item fails with the view-only
+ * error, which parks it as "Perlu dicek" instead of retrying it on every sync.
+ */
+function refuseDemoWrites(handlers: OutboxHandlers): OutboxHandlers {
+  return Object.fromEntries(Object.entries(handlers).map(([operation, handler]) => [
+    operation,
+    async (item: OfflineOutboxItem) => {
+      assertDemoWriteAllowed();
+      await handler!(item);
+    },
+  ])) as OutboxHandlers;
+}
+
+async function replayPendingWrite(pw: PendingWrite) {
+  if (pw.table === 'menu_items') {
+    if (pw.op === 'insert') await createMenuItem(pw.data);
+    if (pw.op === 'update' && pw.id) await updateMenuItem(pw.id, pw.data);
+    if (pw.op === 'delete' && pw.id) await removeMenuItem(pw.id);
+  } else if (pw.table === 'inventory') {
+    if (pw.op === 'insert') await createInventoryItem(pw.data);
+    if (pw.op === 'update' && pw.id) await updateInventoryItem(pw.id, pw.data);
+    if (pw.op === 'delete' && pw.id) await removeInventoryItem(pw.id);
+  } else if (pw.table === 'inventory_unit_conversions') {
+    if (pw.op === 'insert') await createStockUnitConversion(pw.data);
+    if (pw.op === 'update' && pw.id) await updateStockUnitConversion(pw.id, pw.data);
+    if (pw.op === 'delete' && pw.id) await deleteStockUnitConversion(pw.id);
+  } else if (pw.table === 'expenses') {
+    if (pw.op === 'insert') await createExpense(pw.data);
+    if (pw.op === 'delete' && pw.id) await removeExpense(pw.id);
+  } else if (pw.table === 'cash_flow') {
+    if (pw.op === 'insert') await createCashFlow(pw.data);
+  } else if (pw.table === 'cash_register') {
+    if (pw.op === 'insert') await createCashRegister(pw.data);
+    if (pw.op === 'update' && pw.id) await updateCashRegisterEntry(pw.id, pw.data);
+  } else if (pw.table === 'stores') {
+    if (pw.op === 'update' && pw.id) await updateStore(pw.id, pw.data);
+  }
+}
+
 export async function flushPending() {
   const storeId = useStore.getState().storeId;
   if (!storeId) return;
@@ -119,7 +184,7 @@ export async function flushPending() {
   useStore.setState({ syncing: true, syncStatus: 'syncing' });
   await updateSyncIndicators(storeId, { syncing: true });
 
-  await processOfflineOutbox(storeId, {
+  await processOfflineOutbox(storeId, refuseDemoWrites({
     'transaction.create': async (item) => {
       // offline_replay tells the server the sale already happened on the device, so stock
       // that ran out meanwhile is recorded as a shortfall instead of rejecting the sale.
@@ -200,55 +265,49 @@ export async function flushPending() {
       saveSettingsToLS(storeId, updated as StoreSettings);
       useStore.setState({ storeSettings: updated as StoreSettings });
     },
-  });
+    // A refused legacy write parked in the outbox; Ulangi in the sync center lands here.
+    'legacy.pending_write': async (item) => {
+      await replayPendingWrite(item.payload as unknown as PendingWrite);
+    },
+  }));
 
   const remaining: PendingWrite[] = [];
-  const rejected: string[] = [];
+  const parked: string[] = [];
   for (const pw of writes) {
     try {
-      if (pw.table === 'menu_items') {
-        if (pw.op === 'insert') await createMenuItem(pw.data);
-        if (pw.op === 'update' && pw.id) await updateMenuItem(pw.id, pw.data);
-        if (pw.op === 'delete' && pw.id) await removeMenuItem(pw.id);
-      } else if (pw.table === 'inventory') {
-        if (pw.op === 'insert') await createInventoryItem(pw.data);
-        if (pw.op === 'update' && pw.id) await updateInventoryItem(pw.id, pw.data);
-        if (pw.op === 'delete' && pw.id) await removeInventoryItem(pw.id);
-      } else if (pw.table === 'inventory_unit_conversions') {
-        if (pw.op === 'insert') await createStockUnitConversion(pw.data);
-        if (pw.op === 'update' && pw.id) await updateStockUnitConversion(pw.id, pw.data);
-        if (pw.op === 'delete' && pw.id) await deleteStockUnitConversion(pw.id);
-      } else if (pw.table === 'expenses') {
-        if (pw.op === 'insert') await createExpense(pw.data);
-        if (pw.op === 'delete' && pw.id) await removeExpense(pw.id);
-      } else if (pw.table === 'cash_flow') {
-        if (pw.op === 'insert') await createCashFlow(pw.data);
-      } else if (pw.table === 'cash_register') {
-        if (pw.op === 'insert') await createCashRegister(pw.data);
-        if (pw.op === 'update' && pw.id) await updateCashRegisterEntry(pw.id, pw.data);
-      } else if (pw.table === 'stores') {
-        if (pw.op === 'update' && pw.id) await updateStore(pw.id, pw.data);
-      }
+      assertDemoWriteAllowed();
+      await replayPendingWrite(pw);
     } catch (e) {
-      // Log which offline write failed so a permanently-failing item isn't silently
-      // requeued forever with no diagnostic trail.
+      // Log which offline write failed so a failing item leaves a diagnostic trail.
       console.error('[KaffePOS] pending_write.flush_failed', { table: pw.table, op: pw.op, id: pw.id, error: e });
-      if (isRetryableSyncError(e)) {
+      if (classifySyncFailure(e) === 'retry') {
         remaining.push(pw);
-      } else {
-        // The server refused it (validation, permission, not found): retrying gives
-        // the same answer, so drop it and tell the user instead of retrying forever.
-        rejected.push(e instanceof Error ? e.message : String(e));
+        continue;
+      }
+      // The server refused it. Move it to the outbox, where it stays on the device and
+      // shows in the sync center (failed: retried next sync; "Perlu dicek": waits for the
+      // user), instead of deleting what the user recorded.
+      try {
+        await parkOfflineOperation(storeId, {
+          operation: 'legacy.pending_write',
+          payload: pw as unknown as Record<string, unknown>,
+          idempotencyKey: `legacy:${pw.table}:${pw.op}:${pw.id ?? String(pw.data.id ?? '')}:${makeClientUuid()}`,
+        }, e);
+        parked.push(e instanceof Error ? e.message : String(e));
+      } catch (parkError) {
+        console.error('[KaffePOS] pending_write.park_failed', { table: pw.table, op: pw.op, error: parkError });
+        remaining.push(pw);
       }
     }
   }
   savePendingWrites(storeId, remaining);
-  if (rejected.length > 0) {
-    const message = `${rejected.length} catatan offline ditolak server dan tidak tersimpan: ${rejected[0].replace(/[.\s]+$/, '')}. Periksa datanya lalu catat ulang.`;
+  if (parked.length > 0) {
+    const reason = parked[0].replace(/[.\s]+$/, '');
+    const message = `${parked.length} catatan offline belum diterima server: ${reason}. Datanya masih ada di perangkat, cek di Pusat Sinkronisasi.`;
     import('@/utils/toast').then(m => m.showToast(message, 'error'));
   }
   const finalOutbox = await getOfflineOutboxSummary(storeId);
-  const hasFailures = remaining.length > 0 || rejected.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
+  const hasFailures = remaining.length > 0 || parked.length > 0 || finalOutbox.failed > 0 || finalOutbox.conflicted > 0;
   useStore.setState({
     syncing: false,
     pendingSyncCount: finalOutbox.total + remaining.length,
