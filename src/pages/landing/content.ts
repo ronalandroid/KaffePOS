@@ -218,7 +218,7 @@ export const FEATURES: MarketingFeature[] = [
     metricLabel: 'Format Kertas Struk',
     metricValue: '58mm & 80mm',
     bentoSpan: 'lg:col-span-12',
-    bullets: ['Jika printer Bluetooth gagal, struk dicetak lewat browser', 'Kustomisasi header, logo & footer struk', 'Bagikan struk digital ke WhatsApp pelanggan'],
+    bullets: ['Pratinjau struk di layar sebelum dibagikan', 'Kustomisasi header, logo & footer struk', 'Bagikan struk digital ke WhatsApp pelanggan'],
   },
 ];
 
