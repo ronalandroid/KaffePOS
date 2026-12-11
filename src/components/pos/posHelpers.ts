@@ -98,6 +98,31 @@ export function getTransactionDisplayNumber(tx: { id: string; order_number?: str
   return tx.order_number?.trim() || tx.id;
 }
 
+/** Text of the receipt the cashier sends to a customer through WhatsApp. */
+export function buildWhatsAppReceiptText(
+  tx: {
+    id: string;
+    order_number?: string | null;
+    customer_name?: string | null;
+    items: Array<{ qty: number; name: string; subtotal: number }>;
+    total: number;
+    method: string;
+  },
+  storeName?: string | null,
+) {
+  return [
+    `Struk ${storeName || 'KaffePOS'}`,
+    `No: ${getTransactionDisplayNumber(tx)}`,
+    tx.customer_name ? `Pelanggan: ${tx.customer_name}` : null,
+    '',
+    ...tx.items.map((item) => `${item.qty}x ${item.name} - ${fRp(item.subtotal)}`),
+    '',
+    `Total: ${fRp(tx.total)}`,
+    `Bayar: ${tx.method}`,
+    'Terima kasih.',
+  ].filter((line) => line !== null).join('\n');
+}
+
 export type PaymentPhase = 'idle' | 'creating' | 'snap_open' | 'pending' | 'success' | 'failed' | 'cancelled' | 'expired' | 'denied';
 
 export function getPaymentMessage(phase: PaymentPhase): string | null {

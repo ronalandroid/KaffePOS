@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildPosOrderIdentity, getTransactionDisplayNumber } from '@/components/pos/posHelpers';
-import { getAvailablePosPaymentMethods, POS_QRIS_ENABLED } from '@/lib/posPayments';
+import { buildPosOrderIdentity, buildWhatsAppReceiptText, getTransactionDisplayNumber } from '@/components/pos/posHelpers';
+import { getAvailablePosPaymentMethods, getPosQrisStartDecision, POS_QRIS_ENABLED } from '@/lib/posPayments';
 import { makeClientUuid } from '@/store/cache';
 
 // Same pattern zod's z.string().uuid() accepts on POST /api/transactions/checkout.
@@ -40,5 +40,40 @@ describe('POS payment methods', () => {
     expect(POS_QRIS_ENABLED).toBe(false);
     expect(getAvailablePosPaymentMethods()).toEqual(['Tunai', 'Transfer']);
     expect(getAvailablePosPaymentMethods(true)).toEqual(['Tunai', 'QRIS', 'Transfer']);
+  });
+});
+
+describe('WhatsApp receipt', () => {
+  const sale = {
+    id: '3f2a9c1e-8b7d-4e6f-a5b4-c3d2e1f0a9b8',
+    order_number: 'ORDER #A001-K3QZ',
+    customer_name: 'Rina',
+    items: [{ qty: 2, name: 'Kopi Susu', subtotal: 36000 }],
+    total: 36000,
+    method: 'Tunai',
+  };
+
+  it('shows the order number the customer can read, not the internal id', () => {
+    const text = buildWhatsAppReceiptText(sale, 'Kopi Senja');
+    expect(text).toContain('No: ORDER #A001-K3QZ');
+    expect(text).not.toContain(sale.id);
+    expect(text.split('\n')[0]).toBe('Struk Kopi Senja');
+  });
+
+  it('falls back to the id for older sales that stored the readable number there', () => {
+    const text = buildWhatsAppReceiptText({ ...sale, id: 'TRX-20250301-001', order_number: null });
+    expect(text).toContain('No: TRX-20250301-001');
+  });
+});
+
+describe('POS QRIS start', () => {
+  it('never starts (or counts) a QRIS payment while POS QRIS is off', () => {
+    expect(getPosQrisStartDecision({ isOnline: true })).toBe('disabled');
+    expect(getPosQrisStartDecision({ isOnline: false })).toBe('disabled');
+  });
+
+  it('starts only when QRIS is on and the device is online', () => {
+    expect(getPosQrisStartDecision({ isOnline: true, qrisEnabled: true })).toBe('start');
+    expect(getPosQrisStartDecision({ isOnline: false, qrisEnabled: true })).toBe('offline');
   });
 });
