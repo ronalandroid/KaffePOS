@@ -378,7 +378,7 @@ export default function AuthPage() {
   const authDescription = mode === 'login'
     ? 'Lanjutkan operasional kafe Anda dengan akses backoffice yang mudah dan aman.'
     : mode === 'register'
-      ? 'Bergabunglah dengan ratusan pengusaha kafe lainnya dalam ekosistem KaffePOS.'
+      ? 'Coba semua fitur Signature gratis selama 14 hari, tanpa kartu kredit.'
       : mode === 'forgot'
         ? 'Tautan reset sandi akan segera dikirim ke alamat email terdaftar Anda.'
         : invalidResetLink

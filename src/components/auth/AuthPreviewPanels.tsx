@@ -18,9 +18,9 @@ export function AuthPreviewStage() {
           </p>
         </div>
         <div className="hidden shrink-0 rounded-2xl border border-orange-100 bg-white/80 px-3 py-2 text-right shadow-sm xl:block">
-          <p className="text-[11px] font-bold text-slate-400">Sync status</p>
-          <p className="text-lg font-extrabold text-slate-900">99.9%</p>
-          <p className="text-[11px] font-semibold text-[#16A34A]">Real-time</p>
+          <p className="text-[11px] font-bold text-slate-400">Saat internet putus</p>
+          <p className="text-lg font-extrabold text-slate-900">Kasir tetap jalan</p>
+          <p className="text-[11px] font-semibold text-[#16A34A]">Sinkron saat online</p>
         </div>
       </div>
 
