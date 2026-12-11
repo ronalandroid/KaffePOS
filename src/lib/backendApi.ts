@@ -95,14 +95,19 @@ export const loginRequest = (payload: { email: string; password: string }) =>
   });
 
 export const registerRequest = (payload: { email: string; password: string; username: string }) =>
-  apiFetch<{ success: boolean; needsVerification: boolean; verificationToken?: string; message: string }>('/api/auth/register', {
+  apiFetch<{ success: boolean; needsVerification: boolean; verificationToken?: string; verificationExpiresAt?: string; message: string }>('/api/auth/register', {
     method: 'POST',
     auth: false,
     json: payload,
   });
 
-export const resendVerificationRequest = (payload: { email: string; intent?: 'register' | 'login' }) =>
-  apiFetch<{ success: boolean; verificationToken?: string; message: string }>('/api/auth/verification/resend', {
+export const resendVerificationRequest = (payload: {
+  email: string;
+  intent?: 'register' | 'login';
+  /** The token of the flow to send a new code for; a sign-up code is only resent with it. */
+  flowToken?: string;
+}) =>
+  apiFetch<{ success: boolean; verificationToken?: string; verificationExpiresAt?: string; message: string }>('/api/auth/verification/resend', {
     method: 'POST',
     auth: false,
     json: payload,

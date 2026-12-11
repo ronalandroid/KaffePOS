@@ -48,7 +48,13 @@ describe('email code flow token', () => {
   });
 
   it('sends the token from register back with the code, then forgets it', async () => {
-    backendMocks.registerRequest.mockResolvedValue({ success: true, needsVerification: true, verificationToken: 'token-dari-daftar-0000', message: 'ok' });
+    backendMocks.registerRequest.mockResolvedValue({
+      success: true,
+      needsVerification: true,
+      verificationToken: 'token-dari-daftar-0000',
+      verificationExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      message: 'ok',
+    });
     backendMocks.verifyEmailCodeRequest.mockResolvedValue({ success: true, message: 'ok' });
     render(<AuthProvider><Probe /></AuthProvider>);
 
@@ -72,6 +78,37 @@ describe('email code flow token', () => {
 
     fireEvent.click(await screen.findByText('kirim ulang'));
     await waitFor(() => expect(readVerificationFlowToken('pemilik@kedai.id')).toBe('token-baru-000000000000'));
+  });
+
+  it('asks for the new code with the token of this flow', async () => {
+    saveVerificationFlowToken('pemilik@kedai.id', 'token-lama-000000000000');
+    backendMocks.resendVerificationRequest.mockResolvedValue({ success: true, verificationToken: 'token-lama-000000000000', message: 'ok' });
+    render(<AuthProvider><Probe /></AuthProvider>);
+
+    fireEvent.click(await screen.findByText('kirim ulang'));
+    await waitFor(() => expect(backendMocks.resendVerificationRequest).toHaveBeenCalledWith({
+      email: 'pemilik@kedai.id',
+      intent: 'login',
+      flowToken: 'token-lama-000000000000',
+    }));
+  });
+
+  it('keeps the token for another tab or a reopened browser until the flow expires', () => {
+    const inOneHour = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    saveVerificationFlowToken('Pemilik@Kedai.id', 'token-dari-daftar-0000', inOneHour);
+    // A new tab or a reopened browser starts with empty sessionStorage.
+    sessionStorage.clear();
+    expect(readVerificationFlowToken('pemilik@kedai.id')).toBe('token-dari-daftar-0000');
+    expect(readVerificationFlowToken('orang-lain@kedai.id')).toBeNull();
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+      expect(readVerificationFlowToken('pemilik@kedai.id')).toBeNull();
+      expect(localStorage.getItem('kaffepos_verification_flow')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('asks for a new code instead of sending a code without a token', async () => {

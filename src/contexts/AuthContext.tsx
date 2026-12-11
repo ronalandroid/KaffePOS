@@ -310,7 +310,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
 
       const result = await registerRequest(parsed);
-      saveVerificationFlowToken(parsed.email, result.verificationToken);
+      saveVerificationFlowToken(parsed.email, result.verificationToken, result.verificationExpiresAt);
       localStorage.setItem('kaffepos_registered_email', parsed.email);
       trackAnalyticsEvent('register', { method: 'email', needs_verification: result.needsVerification });
       void trackOpsEvent({
@@ -345,8 +345,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const resendVerification = useCallback(async (email: string, intent?: 'register' | 'login') => {
     try {
-      const result = await resendVerificationRequest({ email: email.trim().toLowerCase(), ...(intent ? { intent } : {}) });
-      saveVerificationFlowToken(email, result.verificationToken);
+      const normalizedEmail = email.trim().toLowerCase();
+      // A new code for the flow this screen started; without its token a sign-up code is not resent.
+      const flowToken = readVerificationFlowToken(normalizedEmail);
+      const result = await resendVerificationRequest({
+        email: normalizedEmail,
+        ...(intent ? { intent } : {}),
+        ...(flowToken ? { flowToken } : {}),
+      });
+      saveVerificationFlowToken(normalizedEmail, result.verificationToken, result.verificationExpiresAt);
       return { error: null };
     } catch (error) {
       return { error: normalizeUserFacingError(error, 'Gagal mengirim ulang kode verifikasi.') };
