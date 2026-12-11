@@ -10,8 +10,12 @@ class MonitoringService {
   private readonly counters = new Map<string, CounterMetric>();
   private readonly timings = new Map<string, TimingMetric>();
   private readonly maxTimingValues = 500;
+  // Hard cap on distinct series per map so label values can never grow memory without bound.
+  // New series past the cap are folded into one overflow series per metric name.
+  static readonly maxSeries = 1_000;
 
   increment(name: string, value = 1, labels?: Labels): void {
+    labels = this.boundedLabels(this.counters, name, labels);
     const key = this.key(name, labels);
     const current = this.counters.get(key) ?? { name, count: 0, labels, startedAt: Date.now() };
     current.count += value;
@@ -19,6 +23,7 @@ class MonitoringService {
   }
 
   observe(name: string, value: number, labels?: Labels): void {
+    labels = this.boundedLabels(this.timings, name, labels);
     const key = this.key(name, labels);
     const current = this.timings.get(key) ?? { name, values: [], labels };
     current.values.push(value);
@@ -52,6 +57,11 @@ class MonitoringService {
   clear(): void {
     this.counters.clear();
     this.timings.clear();
+  }
+
+  private boundedLabels(series: Map<string, unknown>, name: string, labels?: Labels): Labels | undefined {
+    if (series.size < MonitoringService.maxSeries || series.has(this.key(name, labels))) return labels;
+    return { overflow: true };
   }
 
   private key(name: string, labels?: Labels): string {
