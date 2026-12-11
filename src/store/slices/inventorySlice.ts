@@ -8,12 +8,13 @@ import {
   createStockUnitConversion,
   deleteStockUnitConversion,
   removeInventoryItem,
+  restockInventoryItem,
   updateInventoryItem,
   updateStockUnitConversion,
 } from '@/lib/backendApi';
 import type { Expense, InventoryItem, StockUnitConversion } from '@/types';
 import type { AppSlice, InventorySlice } from '../types';
-import { makeClientId, persistCache } from '../cache';
+import { makeClientId, makeClientUuid, persistCache } from '../cache';
 import { markInserted } from '../dedupe';
 import { addPendingWrite } from '../sync';
 import { initialState } from '../defaults';
@@ -142,10 +143,14 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
         : i
       )}));
       persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+      // Send stock only when the owner changed it, together with the value this device
+      // loaded. The server refuses the write if other devices sold from it meanwhile,
+      // instead of silently overwriting those sales.
+      const stockChanged = !existing || existing.stock !== qty;
       try {
         await updateInventoryItem(item.id!, {
           name: item.name,
-          stock: qty,
+          ...(stockChanged ? { stock: qty, ...(existing ? { expected_stock: existing.stock } : {}) } : {}),
           sku: item.sku,
           unit: item.unit,
           base_unit: item.unit,
@@ -175,9 +180,18 @@ export const createInventorySlice: AppSlice<InventorySlice> = (set, get) => ({
       )}));
       persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
       try {
-        await updateInventoryItem(item.id!, {
-          stock: newStock, cost_per_unit: newCost,
+        // The server adds qty to the stock it holds now, so sales made on other devices
+        // since this device loaded inventory are kept. Its row replaces the local guess.
+        const saved = await restockInventoryItem(item.id!, {
+          store_id: storeId,
+          qty,
+          total_cost: totalCost,
+          restock_id: makeClientUuid(),
         });
+        if (saved) {
+          set(s => ({ inventory: s.inventory.map(i => i.id === item.id ? { ...i, ...saved } : i) }));
+          persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);
+        }
       } catch (error) {
         set(s => ({ inventory: s.inventory.map(i => i.id === item.id ? existing : i) }));
         persistCache(storeId, get().menu, get().inventory, get().transactions, get().expenses, get().cashFlow, get().cashRegister);

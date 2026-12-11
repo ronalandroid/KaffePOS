@@ -20,6 +20,7 @@ import { canProcessPosPaymentOffline, getOfflinePaymentBlockedMessage } from '@/
 import { buildStockDeductionPlan, calculateProductHpp } from '@/lib/stockEngine';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
 import {
+  ApiError,
   addLoyaltyStamp,
   createPayment,
   getLoyaltyOverview,
@@ -47,7 +48,9 @@ import {
 import { useModalBehavior } from '@/hooks/useModalBehavior';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { trackOpsEvent } from '@/lib/opsMetrics';
-import { ORDER_TYPE_META, fRp, getPaymentMessage, makeIdempotencyKey, type PaymentPhase } from './posHelpers';
+import { ORDER_TYPE_META, buildPosOrderIdentity, fRp, getPaymentMessage, makeIdempotencyKey, type PaymentPhase } from './posHelpers';
+import { POS_QRIS_DISABLED_MESSAGE, POS_QRIS_ENABLED } from '@/lib/posPayments';
+import { makeClientUuid } from '@/store/cache';
 
 interface Props {
   toast:   { showToast: (m: string, t?: 'success' | 'error' | 'warning' | 'info') => void };
@@ -528,15 +531,11 @@ export default function POSTab({ toast, profile, subscriptionAccess }: Props) {
 
     const todayStr = new Date().toDateString();
     const todayTxs = transactions.filter(t => new Date(t.date).toDateString() === todayStr);
-    const count = todayTxs.length;
-    const group = Math.floor(count / 100);
-    const letter = String.fromCharCode(65 + Math.min(group, 25)); // A-Z mask
-    const num = (count % 100) + 1;
-    const uniqueSuffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-    const orderId = `ORDER #${letter}${String(num).padStart(3, '0')}-${uniqueSuffix}`;
+    const orderIdentity = buildPosOrderIdentity(todayTxs.length, makeClientUuid);
 
     const tx = {
-      id: orderId,
+      id: orderIdentity.id,
+      order_number: orderIdentity.order_number,
       store_id: storeId || 'temp',
       date:        new Date().toISOString(),
       items:       checkoutCart.map(c => ({
@@ -577,6 +576,10 @@ export default function POSTab({ toast, profile, subscriptionAccess }: Props) {
       setPaymentPhase('idle');
       setPaymentStatus(null);
       if (method === 'QRIS') {
+        if (!POS_QRIS_ENABLED) {
+          toast.showToast(POS_QRIS_DISABLED_MESSAGE, 'warning');
+          return;
+        }
         if (!isOnline) {
           toast.showToast(getOfflinePaymentBlockedMessage('QRIS'), 'warning');
           return;
@@ -724,6 +727,24 @@ export default function POSTab({ toast, profile, subscriptionAccess }: Props) {
         'success',
       );
     } catch (e:any) {
+      if (e instanceof ApiError && e.code === 'PLAN_LIMIT_REACHED') {
+        // The server holds the limit even when this device's count is behind (another
+        // device, a cleared cache). Same prompt as the local check above.
+        toast.showToast(e.message, 'warning');
+        dispatchUpgradePrompt({
+          trigger: 'transaction_limit_blocked',
+          promptKey: 'transaction_limit_blocked',
+          recommendedPlan: 'kopi_susu',
+          title: 'Batas transaksi gratis sudah tercapai',
+          description: 'Upgrade ke Kopi Susu atau Signature untuk membuka transaksi tanpa batas dan menjaga kasir tetap bisa melayani pelanggan.',
+          metadata: {
+            used: currentMonthTransactionCount,
+            limit: subscriptionAccess.transactionLimit,
+            source: 'server',
+          },
+        });
+        return;
+      }
       toast.showToast(normalizeUserFacingError(e, 'Checkout belum bisa diproses. Coba lagi.'), 'warning');
     } finally {
       // QRIS keeps the guard until its poll settles; everything else releases here.

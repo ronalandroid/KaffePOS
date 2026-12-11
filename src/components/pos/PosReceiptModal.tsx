@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react';
 import { Printer, Share2 } from 'lucide-react';
 import type { KitchenOrder, Transaction } from '@/types';
-import { ORDER_TYPE_META, fRp, type PosModalBehavior } from './posHelpers';
+import { ORDER_TYPE_META, fRp, getTransactionDisplayNumber, type PosModalBehavior } from './posHelpers';
 
 type Props = {
   receiptModal: PosModalBehavior;
@@ -50,7 +50,7 @@ export default function PosReceiptModal({
             <span className="relative z-10 size-full bg-emerald-50 rounded-full flex items-center justify-center border border-emerald-100 shadow-[0_0_0_4px_rgba(52,211,153,0.12)]"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="size-9 text-emerald-500"><polyline points="20 6 9 17 4 12"/></svg></span>
           </div>
           <h3 id="pos-receipt-title" className="font-display font-black text-2xl text-stone-800 tracking-tight">Lunas!</h3>
-          <p className="text-stone-400 text-xs font-medium mt-1">#{lastTx.id}</p>
+          <p className="text-stone-400 text-xs font-medium mt-1">#{getTransactionDisplayNumber(lastTx)}</p>
           <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
             {lastTx.order_type && (
               <span className="rounded-full bg-orange-50 px-3 py-0.5 text-[10px] font-black uppercase tracking-wider text-[#FF6A00] border border-orange-200">

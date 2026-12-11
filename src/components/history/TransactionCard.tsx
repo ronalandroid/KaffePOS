@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { Printer } from 'lucide-react';
 import type { Transaction } from '@/types';
+import { getTransactionDisplayNumber } from '@/components/pos/posHelpers';
 
 const fRp = (n: number) =>
   new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',minimumFractionDigits:0}).format(n||0);
@@ -27,7 +28,7 @@ export const TransactionCard = memo(function TransactionCard({
       <div className="flex items-start justify-between">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-3">
-            <span className="text-[10px] font-black text-slate-300 truncate uppercase tracking-widest">{tx.id}</span>
+            <span className="text-[10px] font-black text-slate-300 truncate uppercase tracking-widest">{getTransactionDisplayNumber(tx)}</span>
             {tx.is_void && <span className="text-[9px] font-black text-rose-500 bg-rose-50 px-2 py-0.5 rounded-md uppercase tracking-wider">Void</span>}
           </div>
           <p className="text-[15px] font-bold text-slate-800 truncate mb-1 group-hover:text-[#FF6A00] transition-colors">
