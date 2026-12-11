@@ -12,7 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/hooks/useStore';
 import { createStore, getStores, getSubscriptionUsageLimits, type SubscriptionUsageLimits } from '@/lib/backendApi';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
-import { flushOfflineOpeningCash, getOfflineOpeningCash } from '@/store/openingCashQueue';
+import { adoptOpeningCashEntry, flushOfflineOpeningCash, getOfflineOpeningCash } from '@/store/openingCashQueue';
 import { getStoreCacheKey } from '@/utils/sessionIsolation';
 import { ToastContainer, useToast } from './ui/Toast';
 import DailyOpeningModal, { useNeedsOpeningCash } from './pos/DailyOpeningModal';
@@ -167,10 +167,16 @@ export default function AppShell() {
   // Saldo awal yang dicatat offline baru dihapus dari perangkat setelah server menerimanya.
   // Yang ditolak server pindah ke Pusat Sinkronisasi, tidak hilang.
   const openingFlushInFlight = useRef(false);
+  const openingFlushAgain = useRef(false);
   // Hanya entri milik toko dan akun yang aktif yang dikirim.
   const openingUserId = user?.id || profile?.id || null;
-  useEffect(() => {
-    if (!isOnline || !storeId || !openingUserId || openingFlushInFlight.current) return;
+  const flushOpeningCash = useCallback(() => {
+    if (!storeId || !openingUserId) return;
+    if (openingFlushInFlight.current) {
+      // Entri yang baru dipindah ke toko ini dikirim begitu pengiriman yang berjalan selesai.
+      openingFlushAgain.current = true;
+      return;
+    }
     if (getOfflineOpeningCash({ storeId, userId: openingUserId }).length === 0) return;
     openingFlushInFlight.current = true;
     flushOfflineOpeningCash(storeId, openingUserId, (entry) => saveCashRegister(entry))
@@ -182,8 +188,30 @@ export default function AppShell() {
       .catch((error: unknown) => {
         console.error('[AppShell] opening_cash_flush_failed', error);
       })
-      .finally(() => { openingFlushInFlight.current = false; });
-  }, [isOnline, storeId, openingUserId, saveCashRegister, showToast]);
+      .finally(() => {
+        openingFlushInFlight.current = false;
+        if (openingFlushAgain.current) {
+          openingFlushAgain.current = false;
+          flushOpeningCash();
+        }
+      });
+  }, [storeId, openingUserId, saveCashRegister, showToast]);
+  useEffect(() => {
+    if (!isOnline) return;
+    flushOpeningCash();
+  }, [isOnline, flushOpeningCash]);
+
+  // Saldo awal tanpa info toko (versi lama) atau milik toko lain: pengguna memilih
+  // mengirimnya ke toko yang aktif dari Pusat Sinkronisasi.
+  const sendOpeningCashToActiveStore = useCallback(async (entryId: string) => {
+    if (!storeId || !openingUserId) return;
+    if (!adoptOpeningCashEntry(entryId, { storeId, userId: openingUserId })) return;
+    if (!isOnline) {
+      showToast('Saldo awal dipindah ke toko ini dan dikirim saat koneksi kembali.', 'info');
+      return;
+    }
+    flushOpeningCash();
+  }, [storeId, openingUserId, isOnline, flushOpeningCash, showToast]);
 
   const initDone    = useRef(false);
   const isMounted   = useRef(true);
@@ -746,8 +774,10 @@ export default function AppShell() {
         open={showSyncCenter}
         onClose={() => setShowSyncCenter(false)}
         storeId={storeId}
+        userId={openingUserId}
         role={role}
         onRetryAll={flushPending}
+        onSendOpeningCash={sendOpeningCashToActiveStore}
       />
       <UpgradeModal
         open={Boolean(upgradePrompt)}

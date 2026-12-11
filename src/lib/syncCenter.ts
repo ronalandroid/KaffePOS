@@ -1,4 +1,5 @@
 import { normalizeUserRole, type UserRole } from '@/lib/accessControl';
+import type { OpeningCashReviewEntry } from '@/store/openingCashQueue';
 import type { OfflineOperationType, OfflineOutboxItem, OfflineOutboxSummary, OfflineSyncStatus } from '@/lib/offlineQueue';
 
 export type SyncAttentionState = 'idle' | 'pending' | 'failed' | 'conflicted';
@@ -108,3 +109,9 @@ export function buildSyncCenterItems(items: OfflineOutboxItem[], roleInput: unkn
       updatedAt: item.updated_at,
     }));
 }
+
+/** Why an offline opening cash entry was not sent, and what the user can do with it. */
+export const OPENING_CASH_REVIEW_DETAIL: Record<OpeningCashReviewEntry['reason'], string> = {
+  no_scope: 'Dicatat oleh versi aplikasi lama tanpa info toko, jadi belum dikirim. Kirim ke toko ini kalau saldo ini memang milik toko ini, atau hapus kalau bukan.',
+  other_scope: 'Dicatat untuk toko atau akun lain yang tidak aktif di perangkat ini, jadi belum dikirim. Kirim ke toko ini kalau saldo ini memang milik toko ini, atau hapus kalau bukan.',
+};
