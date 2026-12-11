@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { BadgePercent, RefreshCw, Search, Stamp } from 'lucide-react';
 import {
   canRedeemReward,
@@ -34,6 +35,7 @@ export default function LoyaltyCheckoutModal({
   onClearReward,
 }: Props) {
   const stampProgress = passport && settings ? getStampProgress(passport, settings) : null;
+  const phoneInputId = useId();
 
   return (
     <div className="rounded-2xl border border-orange-100 bg-orange-50/40 p-4">
@@ -55,18 +57,20 @@ export default function LoyaltyCheckoutModal({
       </div>
 
       <div className="flex flex-col gap-2 sm:flex-row">
+        <label htmlFor={phoneInputId} className="sr-only">Nomor HP pelanggan</label>
         <input
+          id={phoneInputId}
           value={phone}
           onChange={(event) => onPhoneChange(event.target.value)}
           placeholder="Nomor HP pelanggan"
           inputMode="tel"
-          className="h-12 min-w-0 flex-1 rounded-2xl border border-orange-100 bg-white px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+          className="h-12 min-w-0 flex-1 rounded-2xl border border-orange-100 bg-white px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
         />
         <button
           type="button"
           onClick={onSearch}
           disabled={searching}
-          className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-2xl border border-orange-200 bg-white px-4 text-xs font-black uppercase tracking-wider text-[#FF6A00] transition-all active:scale-95 disabled:opacity-60"
+          className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-2xl border border-orange-200 bg-white px-4 text-xs font-black uppercase tracking-wider text-[#FF6A00] transition-[opacity,transform] motion-reduce:transition-none active:scale-95 disabled:opacity-60"
         >
           {searching ? <RefreshCw size={16} className="animate-spin" /> : <Search size={16} />}
           Cari
@@ -101,7 +105,7 @@ export default function LoyaltyCheckoutModal({
                     type="button"
                     onClick={() => active ? onClearReward() : onApplyReward(reward)}
                     disabled={!redeemable}
-                    className={`shrink-0 rounded-xl border px-3 py-2 text-left transition-all active:scale-95 disabled:opacity-45 ${
+                    className={`shrink-0 rounded-xl border px-3 py-2 text-left transition-[color,background-color,border-color,opacity,transform] motion-reduce:transition-none active:scale-95 disabled:opacity-45 ${
                       active
                         ? 'border-[#FF6A00] bg-[#FF6A00] text-white'
                         : 'border-slate-100 bg-slate-50 text-slate-600 hover:border-orange-100 hover:bg-orange-50'

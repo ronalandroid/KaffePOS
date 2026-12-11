@@ -39,6 +39,40 @@ function mergeProgress(server: UserChallengeProgress[], local: UserChallengeProg
   return [...byId.values()];
 }
 
+function promptGamificationUpgrade() {
+  dispatchUpgradePrompt({
+    trigger: 'gamification_full',
+    promptKey: 'feature:gamification_full',
+    recommendedPlan: 'signature',
+    title: 'Semua misi tersedia di paket Signature',
+    description: 'Upgrade untuk mengatur misi bawaan dan melihat berapa persen misi tim yang selesai.',
+  });
+}
+
+function teamMetricValue({
+  isOwner,
+  canUseFullGamification,
+  isOnline,
+  teamCompletion,
+}: {
+  isOwner: boolean;
+  canUseFullGamification: boolean;
+  isOnline: boolean;
+  teamCompletion: TeamChallengeCompletion | null;
+}) {
+  if (!isOwner) return isOnline ? 'Tersambung' : 'Offline';
+  return canUseFullGamification ? `${teamCompletion?.completion_rate ?? 0}%` : 'Signature';
+}
+
+function MetricCard({ value, label }: { value: string | number; label: string }) {
+  return (
+    <div className="kaffe-metric-card p-4">
+      <p className="font-display text-2xl font-extrabold text-slate-900">{value}</p>
+      <p className="mt-1 text-[11px] font-black uppercase tracking-wider text-slate-500">{label}</p>
+    </div>
+  );
+}
+
 function ToggleRow({
   challenge,
   saving,
@@ -53,7 +87,7 @@ function ToggleRow({
       type="button"
       onClick={() => onToggle(challenge)}
       disabled={saving}
-      className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-left transition-all hover:bg-orange-50/40 disabled:opacity-60"
+      className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-left transition-[background-color,opacity] hover:bg-orange-50/40 disabled:opacity-60"
     >
       <div className="min-w-0">
         <p className="truncate text-sm font-black text-slate-900">{challenge.title}</p>
@@ -67,6 +101,59 @@ function ToggleRow({
         <ToggleLeft size={24} className="shrink-0 text-slate-300" />
       )}
     </button>
+  );
+}
+
+function OwnerSettings({
+  challenges,
+  savingId,
+  onToggle,
+  canUseFullGamification,
+  teamCompletion,
+}: {
+  challenges: Challenge[];
+  savingId: string | null;
+  onToggle: (challenge: Challenge) => void;
+  canUseFullGamification: boolean;
+  teamCompletion: TeamChallengeCompletion | null;
+}) {
+  return (
+    <section className="kaffe-panel rounded-2xl p-5 md:p-6">
+      <div className="mb-5 flex items-center gap-3">
+        <div>
+          <h2 className="font-display text-xl font-extrabold text-slate-900">Pengaturan pemilik</h2>
+          <p className="mt-1 text-[13px] font-medium text-slate-500">Pilih misi bawaan yang aktif untuk tim.</p>
+        </div>
+      </div>
+      <div className="grid gap-3 lg:grid-cols-2">
+        {challenges.map((challenge) => (
+          <ToggleRow
+            key={challenge.id}
+            challenge={challenge}
+            saving={savingId === challenge.id}
+            onToggle={onToggle}
+          />
+        ))}
+      </div>
+      {!canUseFullGamification ? (
+        <button
+          type="button"
+          onClick={promptGamificationUpgrade}
+          className="mt-4 w-full rounded-2xl border border-orange-100 bg-orange-50 px-4 py-3 text-left transition-[background-color,transform] motion-reduce:transition-none active:scale-[0.98] hover:bg-orange-100"
+        >
+          <p className="text-sm font-black text-orange-950">Pengaturan pemilik terkunci</p>
+          <p className="mt-1 text-xs font-semibold leading-relaxed text-orange-800">Pengaturan misi dan persentase misi selesai tim tersedia di paket Signature.</p>
+        </button>
+      ) : null}
+      {teamCompletion ? (
+        <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+          <p className="text-sm font-black text-slate-900">Misi selesai tim {teamCompletion.completion_rate}%</p>
+          <p className="mt-1 text-xs font-semibold text-slate-500">
+            {teamCompletion.completed_count} dari {teamCompletion.total_slots} misi selesai oleh {teamCompletion.staff_count} staf aktif.
+          </p>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -118,7 +205,8 @@ export default function ChallengesPage({ profile, role, subscriptionAccess }: { 
   const visibleChallenges = activeChallenges.filter((challenge) => isOwner || challenge.is_active);
   const completed = visibleChallenges.filter((challenge) => progressMap.get(challenge.id)?.is_completed);
   const rewardPoints = completed.reduce((sum, challenge) => sum + challenge.points_reward, 0);
-  const justCompleted = completed.length > 0 && completed.length === visibleChallenges.filter((challenge) => challenge.is_active).length;
+  const activeCount = visibleChallenges.filter((challenge) => challenge.is_active).length;
+  const justCompleted = completed.length > 0 && completed.length === activeCount;
 
   useEffect(() => {
     const userKey = profile?.id || 'local';
@@ -154,13 +242,7 @@ export default function ChallengesPage({ profile, role, subscriptionAccess }: { 
   const handleToggle = async (challenge: Challenge) => {
     if (!storeId || !isOwner) return;
     if (!canUseFullGamification) {
-      dispatchUpgradePrompt({
-        trigger: 'gamification_full',
-        promptKey: 'feature:gamification_full',
-        recommendedPlan: 'signature',
-        title: 'Semua misi tersedia di paket Signature',
-        description: 'Upgrade untuk mengatur misi bawaan dan melihat berapa persen misi tim yang selesai.',
-      });
+      promptGamificationUpgrade();
       return;
     }
     setSavingId(challenge.id);
@@ -190,7 +272,7 @@ export default function ChallengesPage({ profile, role, subscriptionAccess }: { 
             type="button"
             onClick={handleRefresh}
             disabled={!storeId || refreshing || syncing}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-500 shadow-sm transition-all hover:bg-orange-50 hover:text-[#FF6A00] active:scale-95 disabled:opacity-50"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-500 shadow-sm transition-[color,background-color,opacity,transform] motion-reduce:transition-none hover:bg-orange-50 hover:text-[#FF6A00] active:scale-95 disabled:opacity-50"
             aria-label="Muat ulang misi"
           >
             <RefreshCw size={20} className={refreshing || syncing ? 'animate-spin text-[#FF6A00]' : ''} />
@@ -218,22 +300,12 @@ export default function ChallengesPage({ profile, role, subscriptionAccess }: { 
         ) : null}
 
         <section className="kaffe-card-grid grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="kaffe-metric-card p-4">
-            <p className="font-display text-2xl font-extrabold text-slate-900">{completed.length}/{visibleChallenges.filter((item) => item.is_active).length}</p>
-            <p className="mt-1 text-[11px] font-black uppercase tracking-wider text-slate-500">Misi selesai</p>
-          </div>
-          <div className="kaffe-metric-card p-4">
-            <p className="font-display text-2xl font-extrabold text-slate-900">{fNum(rewardPoints)}</p>
-            <p className="mt-1 text-[11px] font-black uppercase tracking-wider text-slate-500">Poin hadiah</p>
-          </div>
-          <div className="kaffe-metric-card p-4">
-            <p className="font-display text-2xl font-extrabold text-slate-900">
-              {isOwner ? (canUseFullGamification ? `${teamCompletion?.completion_rate ?? 0}%` : 'Signature') : isOnline ? 'Tersambung' : 'Offline'}
-            </p>
-            <p className="mt-1 text-[11px] font-black uppercase tracking-wider text-slate-500">
-              {isOwner ? 'Misi selesai (tim)' : 'Status sinkron'}
-            </p>
-          </div>
+          <MetricCard value={`${completed.length}/${activeCount}`} label="Misi selesai" />
+          <MetricCard value={fNum(rewardPoints)} label="Poin hadiah" />
+          <MetricCard
+            value={teamMetricValue({ isOwner, canUseFullGamification, isOnline, teamCompletion })}
+            label={isOwner ? 'Misi selesai (tim)' : 'Status sinkron'}
+          />
         </section>
 
         <section className="kaffe-panel rounded-2xl p-5 md:p-6">
@@ -242,7 +314,7 @@ export default function ChallengesPage({ profile, role, subscriptionAccess }: { 
               <h2 className="font-display text-xl font-extrabold text-slate-900">Misi hari ini</h2>
             </div>
             <span className="rounded-full border border-orange-100 bg-orange-50 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-orange-700">
-              {visibleChallenges.filter((challenge) => challenge.is_active).length} aktif
+              {activeCount} aktif
             </span>
           </div>
           {visibleChallenges.length === 0 ? (
@@ -260,48 +332,13 @@ export default function ChallengesPage({ profile, role, subscriptionAccess }: { 
         </section>
 
         {isOwner ? (
-          <section className="kaffe-panel rounded-2xl p-5 md:p-6">
-            <div className="mb-5 flex items-center gap-3">
-              <div>
-                <h2 className="font-display text-xl font-extrabold text-slate-900">Pengaturan pemilik</h2>
-                <p className="mt-1 text-[13px] font-medium text-slate-500">Pilih misi bawaan yang aktif untuk tim.</p>
-              </div>
-            </div>
-            <div className="grid gap-3 lg:grid-cols-2">
-              {activeChallenges.map((challenge) => (
-                <ToggleRow
-                  key={challenge.id}
-                  challenge={challenge}
-                  saving={savingId === challenge.id}
-                  onToggle={handleToggle}
-                />
-              ))}
-            </div>
-            {!canUseFullGamification ? (
-              <button
-                type="button"
-                onClick={() => dispatchUpgradePrompt({
-                  trigger: 'gamification_full',
-                  promptKey: 'feature:gamification_full',
-                  recommendedPlan: 'signature',
-                  title: 'Semua misi tersedia di paket Signature',
-                  description: 'Upgrade untuk mengatur misi bawaan dan melihat berapa persen misi tim yang selesai.',
-                })}
-                className="mt-4 w-full rounded-2xl border border-orange-100 bg-orange-50 px-4 py-3 text-left transition-all active:scale-[0.98] hover:bg-orange-100"
-              >
-                <p className="text-sm font-black text-orange-950">Pengaturan pemilik terkunci</p>
-                <p className="mt-1 text-xs font-semibold leading-relaxed text-orange-800">Pengaturan misi dan persentase misi selesai tim tersedia di paket Signature.</p>
-              </button>
-            ) : null}
-            {teamCompletion ? (
-              <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50/70 p-4">
-                <p className="text-sm font-black text-slate-900">Misi selesai tim {teamCompletion.completion_rate}%</p>
-                <p className="mt-1 text-xs font-semibold text-slate-500">
-                  {teamCompletion.completed_count} dari {teamCompletion.total_slots} misi selesai oleh {teamCompletion.staff_count} staf aktif.
-                </p>
-              </div>
-            ) : null}
-          </section>
+          <OwnerSettings
+            challenges={activeChallenges}
+            savingId={savingId}
+            onToggle={handleToggle}
+            canUseFullGamification={canUseFullGamification}
+            teamCompletion={teamCompletion}
+          />
         ) : null}
       </div>
     </div>

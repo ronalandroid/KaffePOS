@@ -29,6 +29,32 @@ import { dispatchCelebrationOnce, isCelebrationSoundEnabled } from '@/lib/celebr
 import { fNum, rewardTypeOptions, makeIdempotencyKey, type Toast } from './loyaltyFormat';
 import { TierBadge, RewardCard, LoadingState, EmptyState, StampCard } from './LoyaltyWidgets';
 
+const EMPTY_REWARD_DRAFT = {
+  name: '',
+  description: '',
+  type: 'discount_amount' as LoyaltyRewardType,
+  reward_value: '10000',
+  points_cost: '1000',
+  stamps_cost: '0',
+};
+
+function promptLoyaltyUpgrade(description: string) {
+  dispatchUpgradePrompt({
+    trigger: 'loyalty_advanced',
+    promptKey: 'feature:loyalty_advanced',
+    recommendedPlan: 'signature',
+    title: 'Loyalty advanced ada di paket Signature',
+    description,
+  });
+}
+
+function filterPassportsLocally(passports: LoyaltyPassport[], query: string, normalized: string) {
+  return passports.filter((passport) => {
+    const haystack = `${passport.customer_name || ''} ${passport.customer_phone}`.toLowerCase();
+    return haystack.includes(query.toLowerCase()) || haystack.includes(normalized.toLowerCase());
+  });
+}
+
 export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toast: Toast; profile?: Profile | null; role?: UserRole; subscriptionAccess?: SubscriptionAccess }) {
   const { storeId, isOnline, syncStatus } = useStore();
   const resolvedRole = normalizeUserRole(role ?? profile?.role);
@@ -46,14 +72,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
   const [transactionAmount, setTransactionAmount] = useState('');
   const [selectedPassport, setSelectedPassport] = useState<LoyaltyPassport | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<LoyaltySettings>(DEFAULT_LOYALTY_SETTINGS);
-  const [rewardDraft, setRewardDraft] = useState({
-    name: '',
-    description: '',
-    type: 'discount_amount' as LoyaltyRewardType,
-    reward_value: '10000',
-    points_cost: '1000',
-    stamps_cost: '0',
-  });
+  const [rewardDraft, setRewardDraft] = useState(EMPTY_REWARD_DRAFT);
 
   const settings = overview?.settings ?? { ...DEFAULT_LOYALTY_SETTINGS, store_id: storeId || '' };
   const rewards = overview?.rewards ?? [];
@@ -102,10 +121,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
       return;
     }
     if (!isOnline) {
-      const localMatches = passports.filter((passport) => {
-        const haystack = `${passport.customer_name || ''} ${passport.customer_phone}`.toLowerCase();
-        return haystack.includes(query.toLowerCase()) || haystack.includes(normalized.toLowerCase());
-      });
+      const localMatches = filterPassportsLocally(passports, query, normalized);
       setOverview((current) => current ? { ...current, passports: localMatches } : current);
       return;
     }
@@ -219,13 +235,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
   const handleSaveSettings = async () => {
     if (!storeId || !isOwner) return;
     if (!canUseAdvancedLoyalty) {
-      dispatchUpgradePrompt({
-        trigger: 'loyalty_advanced',
-        promptKey: 'feature:loyalty_advanced',
-        recommendedPlan: 'signature',
-        title: 'Loyalty advanced ada di paket Signature',
-        description: 'Upgrade untuk mengatur aturan stamp, poin, dan reward loyalty yang lebih fleksibel.',
-      });
+      promptLoyaltyUpgrade('Upgrade untuk mengatur aturan stamp, poin, dan reward loyalty yang lebih fleksibel.');
       return;
     }
     try {
@@ -249,13 +259,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
   const handleCreateReward = async () => {
     if (!storeId || !isOwner) return;
     if (!canUseAdvancedLoyalty) {
-      dispatchUpgradePrompt({
-        trigger: 'loyalty_advanced',
-        promptKey: 'feature:loyalty_advanced',
-        recommendedPlan: 'signature',
-        title: 'Loyalty advanced ada di paket Signature',
-        description: 'Upgrade untuk membuat reward custom dan mengelola program loyalty lebih lengkap.',
-      });
+      promptLoyaltyUpgrade('Upgrade untuk membuat reward custom dan mengelola program loyalty lebih lengkap.');
       return;
     }
     if (!rewardDraft.name.trim()) {
@@ -279,14 +283,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
         is_active: true,
       });
       setOverview((current) => current ? { ...current, rewards: [...current.rewards, reward] } : current);
-      setRewardDraft({
-        name: '',
-        description: '',
-        type: 'discount_amount',
-        reward_value: '10000',
-        points_cost: '1000',
-        stamps_cost: '0',
-      });
+      setRewardDraft(EMPTY_REWARD_DRAFT);
       toast.showToast('Reward baru ditambahkan.', 'success');
     } catch (error) {
       toast.showToast(normalizeUserFacingError(error, 'Reward belum bisa ditambahkan.'), 'warning');
@@ -323,7 +320,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
               type="button"
               onClick={() => void refresh()}
               disabled={saving}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-100 bg-white px-4 text-xs font-black uppercase tracking-wider text-slate-600 shadow-sm transition-all active:scale-95 hover:border-orange-100 hover:text-[#FF6A00] disabled:opacity-60"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-100 bg-white px-4 text-xs font-black uppercase tracking-wider text-slate-600 shadow-sm transition-[color,border-color,opacity,transform] motion-reduce:transition-none active:scale-95 hover:border-orange-100 hover:text-[#FF6A00] disabled:opacity-60"
             >
               <RefreshCw size={16} className={saving ? 'animate-spin' : ''} />
               Sync
@@ -387,14 +384,14 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                     }}
                     placeholder="Cari nama atau nomor HP"
                     aria-label="Cari pelanggan loyalty"
-                    className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 pl-11 pr-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                    className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 pl-11 pr-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleSearch()}
                   disabled={saving}
-                  className="kaffe-gradient-button flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-xs font-black uppercase tracking-wider text-white transition-all active:scale-95 disabled:opacity-60"
+                  className="kaffe-gradient-button flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-xs font-black uppercase tracking-wider text-white transition-[opacity,transform] motion-reduce:transition-none active:scale-95 disabled:opacity-60"
                   title="Cari pelanggan loyalty berdasarkan nama atau nomor HP."
                 >
                   {saving ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}
@@ -408,7 +405,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                   onChange={(event) => setCustomerName(event.target.value)}
                   placeholder="Nama pelanggan"
                   aria-label="Nama pelanggan"
-                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                 />
                 <input
                   value={customerPhone}
@@ -416,7 +413,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                   placeholder="Nomor HP"
                   inputMode="tel"
                   aria-label="Nomor HP pelanggan"
-                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                 />
                 <input
                   value={transactionAmount}
@@ -425,14 +422,14 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                   inputMode="numeric"
                   type="number"
                   aria-label="Nominal transaksi"
-                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                  className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                 />
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-1">
                   <button
                     type="button"
                     onClick={() => void handleCreatePassport()}
                     disabled={saving || !storeId}
-                    className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border border-orange-200 bg-white px-4 text-xs font-black uppercase tracking-wider text-[#FF6A00] transition-all active:scale-95 hover:bg-orange-50 disabled:opacity-60"
+                    className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border border-orange-200 bg-white px-4 text-xs font-black uppercase tracking-wider text-[#FF6A00] transition-[background-color,opacity,transform] motion-reduce:transition-none active:scale-95 hover:bg-orange-50 disabled:opacity-60"
                     title="Simpan pelanggan baru ke Kopi Passport."
                   >
                     <UserRound size={16} />
@@ -442,7 +439,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                     type="button"
                     onClick={() => void handleAddStamp()}
                     disabled={saving || !storeId}
-                    className="kaffe-gradient-button inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-4 text-xs font-black uppercase tracking-wider text-white transition-all active:scale-95 disabled:opacity-60"
+                    className="kaffe-gradient-button inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-4 text-xs font-black uppercase tracking-wider text-white transition-[opacity,transform] motion-reduce:transition-none active:scale-95 disabled:opacity-60"
                     title="Tambahkan stamp dan poin berdasarkan nominal transaksi."
                   >
                     {saving ? <Loader2 size={16} className="animate-spin" /> : <Stamp size={16} />}
@@ -470,7 +467,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                       key={passport.id}
                       type="button"
                       onClick={() => selectPassport(passport)}
-                      className={`w-full rounded-2xl border p-4 text-left transition-all duration-300 active:scale-[0.99] ${
+                      className={`w-full rounded-2xl border p-4 text-left transition-[background-color,border-color,box-shadow,transform] motion-reduce:transition-none duration-300 active:scale-[0.99] ${
                         selectedPassport?.id === passport.id
                           ? 'border-orange-200 bg-orange-50/70 shadow-sm'
                           : 'border-slate-100 bg-white hover:border-orange-100 hover:bg-orange-50/30'
@@ -550,7 +547,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                         type="number"
                         min={2}
                         max={20}
-                        className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                        className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                       />
                     </label>
                     <label className="block">
@@ -561,7 +558,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                         type="number"
                         min={0}
                         step="0.001"
-                        className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                        className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                       />
                     </label>
                     <label className="block">
@@ -571,14 +568,14 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                         onChange={(event) => setSettingsDraft((current) => ({ ...current, minimum_transaction_amount: Number(event.target.value) }))}
                         type="number"
                         min={0}
-                        className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                        className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                       />
                     </label>
                     <button
                       type="button"
                       onClick={() => void handleSaveSettings()}
                       disabled={saving}
-                      className="kaffe-gradient-button mt-2 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-xs font-black uppercase tracking-wider text-white transition-all active:scale-95 disabled:opacity-60"
+                      className="kaffe-gradient-button mt-2 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-xs font-black uppercase tracking-wider text-white transition-[opacity,transform] motion-reduce:transition-none active:scale-95 disabled:opacity-60"
                     >
                       {saving ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
                       Simpan Settings
@@ -602,20 +599,20 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                       onChange={(event) => setRewardDraft((current) => ({ ...current, name: event.target.value }))}
                       placeholder="Nama reward"
                       aria-label="Nama reward"
-                      className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                      className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                     />
                     <input
                       value={rewardDraft.description}
                       onChange={(event) => setRewardDraft((current) => ({ ...current, description: event.target.value }))}
                       placeholder="Deskripsi singkat"
                       aria-label="Deskripsi reward"
-                      className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                      className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                     />
                     <select
                       value={rewardDraft.type}
                       onChange={(event) => setRewardDraft((current) => ({ ...current, type: event.target.value as LoyaltyRewardType }))}
                       aria-label="Tipe reward"
-                      className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                      className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                     >
                       {rewardTypeOptions.map((option) => (
                         <option key={option.id} value={option.id}>{option.label}</option>
@@ -628,7 +625,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                         placeholder="Value"
                         type="number"
                         aria-label="Nilai reward"
-                        className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                        className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                       />
                       <input
                         value={rewardDraft.points_cost}
@@ -636,7 +633,7 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                         placeholder="Poin"
                         type="number"
                         aria-label="Poin dibutuhkan"
-                        className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                        className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                       />
                       <input
                         value={rewardDraft.stamps_cost}
@@ -644,14 +641,14 @@ export function LoyaltyPage({ toast, profile, role, subscriptionAccess }: { toas
                         placeholder="Stamp"
                         type="number"
                         aria-label="Stamp dibutuhkan"
-                        className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-all placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
+                        className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold text-slate-700 outline-none transition-[border-color,box-shadow] placeholder:text-slate-400 focus:border-[#FF6A00]/40 focus:ring-4 focus:ring-[#FF6A00]/10"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => void handleCreateReward()}
                       disabled={saving}
-                      className="kaffe-gradient-button mt-2 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-xs font-black uppercase tracking-wider text-white transition-all active:scale-95 disabled:opacity-60"
+                      className="kaffe-gradient-button mt-2 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-xs font-black uppercase tracking-wider text-white transition-[opacity,transform] motion-reduce:transition-none active:scale-95 disabled:opacity-60"
                     >
                       {saving ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
                       Tambah Reward
