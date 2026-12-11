@@ -186,9 +186,10 @@ describe('offline opening cash', () => {
     localStorage.setItem('kpos_store_id_user_budi', 'store_budi');
 
     const review = getOpeningCashNeedingReview(SCOPE);
+    // Rina's entry for her other store is not offered here: it waits until she opens that store,
+    // so one tap cannot post another store's opening cash into this one.
     expect(review.map((entry) => [entry.note, entry.reason])).toEqual([
       ['Versi lama', 'no_scope'],
-      ['Toko lama Rina', 'other_scope'],
       ['Akun hilang', 'other_scope'],
     ]);
     expect(review[0]).toMatchObject({ amount: 100000, date: '2026-12-09T01:00:00.000Z' });

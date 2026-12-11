@@ -12,7 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/hooks/useStore';
 import { createStore, getStores, getSubscriptionUsageLimits, type SubscriptionUsageLimits } from '@/lib/backendApi';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
-import { adoptOpeningCashEntry, flushOfflineOpeningCash, getOfflineOpeningCash } from '@/store/openingCashQueue';
+import { adoptOpeningCashEntry, flushOfflineOpeningCash, getOfflineOpeningCash, getOpeningCashNeedingReview, OPENING_CASH_QUEUE_EVENT } from '@/store/openingCashQueue';
 import { getStoreCacheKey } from '@/utils/sessionIsolation';
 import { ToastContainer, useToast } from './ui/Toast';
 import DailyOpeningModal, { useNeedsOpeningCash } from './pos/DailyOpeningModal';
@@ -212,6 +212,20 @@ export default function AppShell() {
     }
     flushOpeningCash();
   }, [storeId, openingUserId, isOnline, flushOpeningCash, showToast]);
+
+  // Saldo awal offline yang tidak bisa terkirim otomatis harus tetap terlihat, juga saat tidak
+  // ada sinkronisasi yang berjalan; tanpa banner ini Pusat Sinkronisasi tidak bisa dibuka.
+  const [openingReviewCount, setOpeningReviewCount] = useState(0);
+  useEffect(() => {
+    const refresh = () => {
+      setOpeningReviewCount(storeId && openingUserId
+        ? getOpeningCashNeedingReview({ storeId, userId: openingUserId }).length
+        : 0);
+    };
+    refresh();
+    window.addEventListener(OPENING_CASH_QUEUE_EVENT, refresh);
+    return () => window.removeEventListener(OPENING_CASH_QUEUE_EVENT, refresh);
+  }, [storeId, openingUserId]);
 
   const initDone    = useRef(false);
   const isMounted   = useRef(true);
@@ -744,6 +758,21 @@ export default function AppShell() {
                 Lihat
               </button>
             )}
+          </div>
+        )}
+
+        {openingReviewCount > 0 && (
+          <div className="kaffe-status-banner px-3 sm:px-4 py-1.5 flex items-center justify-center gap-2 sm:gap-3 flex-shrink-0 z-50 bg-amber-500">
+            <p className="min-w-0 break-words text-white text-[12px] font-bold leading-tight">
+              {openingReviewCount} saldo awal offline perlu dicek
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowSyncCenter(true)}
+              className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30 transition-colors"
+            >
+              Lihat
+            </button>
           </div>
         )}
 

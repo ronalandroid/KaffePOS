@@ -72,9 +72,10 @@ try {
   const post = async (path, body) => fetch(`${API}${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  await post('/api/auth/register', { email: EMAIL, password: PASSWORD, username: 'e2eoffline', display_name: 'E2E Offline', store_name: 'Offline Store' });
+  const registered = await (await post('/api/auth/register', { email: EMAIL, password: PASSWORD, username: 'e2eoffline', display_name: 'E2E Offline', store_name: 'Offline Store' })).json();
   const code = psql(`select code from public.email_verification_codes where email='${EMAIL}' order by created_at desc limit 1`);
-  await post('/api/auth/verification/confirm', { email: EMAIL, code });
+  // The flow token from register binds the code to this sign-up, as the app does.
+  await post('/api/auth/verification/confirm', { email: EMAIL, code, flowToken: registered?.verificationToken });
 
   console.log('→ building PRODUCTION frontend (API URL baked in, service worker active)');
   execSync('npx vite build', {

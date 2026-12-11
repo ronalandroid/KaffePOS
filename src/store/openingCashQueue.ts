@@ -83,7 +83,7 @@ function lastStoreOfAccount(userId: string) {
 
 /**
  * Entries the active account cannot get sent automatically: entries without a store or
- * account, entries of this account for another store, and entries of another account whose
+ * account and entries of another account whose
  * store is no longer the one that account uses on this device. Entries of another account
  * that still uses its store here are left out; they are sent when that account opens it.
  */
@@ -93,7 +93,9 @@ export function getOpeningCashNeedingReview(scope: OpeningCashScope): OpeningCas
     if (inScope(entry, scope)) continue;
     if (!entry.storeId || !entry.userId) {
       review.push({ ...entry, reason: 'no_scope' });
-    } else if (entry.userId === scope.userId || lastStoreOfAccount(entry.userId) !== entry.storeId) {
+    } else if (entry.userId !== scope.userId && lastStoreOfAccount(entry.userId) !== entry.storeId) {
+      // The active account's entries for its other stores wait: they are sent when that store is
+      // opened again. Offering them here let one tap post another store's cash into this one.
       review.push({ ...entry, reason: 'other_scope' });
     }
   }

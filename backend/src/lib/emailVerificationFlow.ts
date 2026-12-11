@@ -57,6 +57,8 @@ export async function deleteExpiredVerificationFlows(client: Queryable, email: s
         where expires_at <= now()
         order by expires_at
         limit $1
+        -- Rows another sign-up is already deleting are skipped instead of waited on.
+        for update skip locked
       )
     `,
     [EXPIRED_FLOW_CLEANUP_BATCH],
