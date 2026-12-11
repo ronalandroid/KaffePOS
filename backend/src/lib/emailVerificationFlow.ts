@@ -14,6 +14,17 @@ import { createEmailCode, hashEmailCodeFlowToken, type EmailCodePurpose } from '
 /** How long a flow can still get new codes (each code itself expires sooner). */
 export const VERIFICATION_FLOW_TTL_MINUTES = 24 * 60;
 
+/** At most this many expired flow rows (of any email) are deleted each time a flow starts. */
+export const EXPIRED_FLOW_CLEANUP_BATCH = 200;
+
+/**
+ * A code requested from the login screen without a flow token starts a flow with no sign-up data.
+ * Only this many such flows are started per email within LOGIN_FLOW_WINDOW_MINUTES; after that the
+ * login screen gets the same answer but no new flow or email.
+ */
+export const LOGIN_FLOW_LIMIT = 3;
+export const LOGIN_FLOW_WINDOW_MINUTES = 60;
+
 export type VerificationFlowPurpose = Exclude<EmailCodePurpose, 'reset_password'>;
 
 type Queryable = Pick<PoolClient, 'query'>;
@@ -23,8 +34,51 @@ export type VerificationFlow = {
   purpose: VerificationFlowPurpose;
   password_hash: string | null;
   display_name: string | null;
+  referral_code: string | null;
+  created_at: string;
   expires_at: string;
 };
+
+/**
+ * Deletes expired flows: every expired flow of this email, plus a bounded batch of expired flows
+ * of other emails, so the table does not grow with sign-ups that were never confirmed.
+ */
+export async function deleteExpiredVerificationFlows(client: Queryable, email: string) {
+  await client.query(
+    'delete from public.email_verification_flows where email = $1 and expires_at <= now()',
+    [email],
+  );
+  await client.query(
+    `
+      delete from public.email_verification_flows
+      where flow_token_hash in (
+        select flow_token_hash
+        from public.email_verification_flows
+        where expires_at <= now()
+        order by expires_at
+        limit $1
+      )
+    `,
+    [EXPIRED_FLOW_CLEANUP_BATCH],
+  );
+}
+
+/** Live flows started from the login screen (no sign-up data) for this email in the recent window. */
+export async function countRecentLoginFlows(client: Queryable, email: string) {
+  const result = await client.query(
+    `
+      select count(*)::int as count
+      from public.email_verification_flows
+      where email = $1
+        and purpose = 'signup'
+        and password_hash is null
+        and expires_at > now()
+        and created_at > now() - make_interval(mins => $2)
+    `,
+    [email, LOGIN_FLOW_WINDOW_MINUTES],
+  );
+  return Number(result.rows[0]?.count ?? 0);
+}
 
 /** Starts a new flow and creates its first code. Other flows for the email are not touched. */
 export async function startVerificationFlow(client: PoolClient, payload: {
@@ -32,14 +86,16 @@ export async function startVerificationFlow(client: PoolClient, payload: {
   purpose: VerificationFlowPurpose;
   passwordHash?: string | null;
   displayName?: string | null;
+  referralCode?: string | null;
 }) {
+  await deleteExpiredVerificationFlows(client, payload.email);
   const code = await createEmailCode(client, payload.email, payload.purpose);
   const flowExpiresAt = addMinutes(new Date(), VERIFICATION_FLOW_TTL_MINUTES).toISOString();
   await client.query(
     `
       insert into public.email_verification_flows (
-        flow_token_hash, email, purpose, password_hash, display_name, created_at, expires_at
-      ) values ($1, $2, $3, $4, $5, now(), $6)
+        flow_token_hash, email, purpose, password_hash, display_name, referral_code, created_at, expires_at
+      ) values ($1, $2, $3, $4, $5, $6, now(), $7)
     `,
     [
       hashEmailCodeFlowToken(code.flowToken),
@@ -47,6 +103,7 @@ export async function startVerificationFlow(client: PoolClient, payload: {
       payload.purpose,
       payload.passwordHash ?? null,
       payload.displayName ?? null,
+      payload.referralCode ?? null,
       flowExpiresAt,
     ],
   );
@@ -57,7 +114,7 @@ export async function startVerificationFlow(client: PoolClient, payload: {
 export async function findVerificationFlow(client: Queryable, email: string, flowToken: string) {
   const result = await client.query(
     `
-      select email, purpose, password_hash, display_name, expires_at
+      select email, purpose, password_hash, display_name, referral_code, created_at, expires_at
       from public.email_verification_flows
       where flow_token_hash = $1
         and email = $2

@@ -248,7 +248,8 @@ export async function insertNotification(
 
 // ── Unique username resolution ─────────────────────────────────
 
-export async function resolveUniqueUsername(client: PoolClient, requested: string) {
+/** A free username based on `requested`. A username already held by `ownerUserId` counts as free. */
+export async function resolveUniqueUsername(client: PoolClient, requested: string, ownerUserId?: string) {
   const normalized = requested
     .trim()
     .toLowerCase()
@@ -260,10 +261,15 @@ export async function resolveUniqueUsername(client: PoolClient, requested: strin
   let counter = 1;
 
   while (counter < 1000) {
-    const existing = await client.query(
-      `select 1 from public.profiles where username = $1 limit 1`,
-      [candidate],
-    );
+    const existing = ownerUserId
+      ? await client.query(
+        `select 1 from public.profiles where lower(username) = lower($1) and id <> $2 limit 1`,
+        [candidate, ownerUserId],
+      )
+      : await client.query(
+        `select 1 from public.profiles where username = $1 limit 1`,
+        [candidate],
+      );
     if (!existing.rows[0]) {
       return candidate;
     }

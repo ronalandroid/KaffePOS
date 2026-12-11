@@ -11,16 +11,29 @@ import type { Request, RequestHandler, Response } from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Credential = { user_id: string; email: string; password_hash: string | null; email_verified_at: string | null };
-type Profile = { id: string; display_name: string; role: string; email: string | null };
+type Profile = { id: string; display_name: string; role: string; email: string | null; username?: string };
+type Store = { id: string; owner_id: string; store_name: string };
+type Referral = { referred_user_id: string; referral_code: string; first_payment_at: string | null };
 type Code = { id: number; email: string; purpose: string; code: string; expires_at: string; flow_token_hash: string; consumed_at: string | null };
-type Flow = { flow_token_hash: string; email: string; purpose: string; password_hash: string | null; display_name: string | null; expires_at: string };
+type Flow = {
+  flow_token_hash: string; email: string; purpose: string; password_hash: string | null; display_name: string | null;
+  referral_code: string | null; created_at: string; expires_at: string;
+};
+type Trial = { user_id: string; started_at: string };
 
 const db = {
   credentials: [] as Credential[],
   profiles: [] as Profile[],
   codes: [] as Code[],
   flows: [] as Flow[],
+  stores: [] as Store[],
+  trials: [] as Trial[],
+  referrals: [] as Referral[],
 };
+
+/** Moves the fake clock used for created_at, so trial starts of different sign-ups differ. */
+let clock = Date.now() - 30 * 60_000;
+const tick = () => new Date((clock += 60_000)).toISOString();
 
 const now = () => new Date().toISOString();
 
@@ -33,10 +46,35 @@ async function fakeQuery(sql: string, params: unknown[] = []) {
     return { rows: [{ ...credential, role: profile?.role ?? null, display_name: profile?.display_name ?? null, username: null }] };
   }
   if (sql.includes('insert into public.profiles')) {
-    db.profiles.push({ id: p[0], display_name: p[2], email: p[3], role: 'owner_admin' });
+    db.profiles.push({ id: p[0], username: p[1], display_name: p[2], email: p[3], role: 'owner_admin' });
     return { rows: [] };
   }
-  if (sql.includes('insert into public.stores')) return { rows: [{ id: `store-${p[0]}` }] };
+  if (sql.includes('update public.profiles') && sql.includes('username = $2')) {
+    const profile = db.profiles.find((row) => row.id === p[0]);
+    if (profile && !sql.includes('coalesce')) {
+      profile.username = p[1];
+      profile.display_name = p[2];
+    }
+    return { rows: [] };
+  }
+  if (sql.includes('from public.profiles where') && sql.includes('username')) {
+    const taken = db.profiles.some((row) => row.username?.toLowerCase() === String(p[0]).toLowerCase()
+      && (!sql.includes('id <> $2') || row.id !== p[1]));
+    return { rows: taken ? [{ '?column?': 1 }] : [] };
+  }
+  if (sql.includes('insert into public.stores')) {
+    db.stores.push({ id: `store-${p[0]}`, owner_id: p[0], store_name: p[1] });
+    return { rows: [{ id: `store-${p[0]}` }] };
+  }
+  if (sql.includes('update public.stores')) {
+    const rows = db.stores.filter((row) => row.owner_id === p[0]);
+    for (const row of rows) row.store_name = p[1];
+    return { rows: rows.map((row) => ({ id: row.id })) };
+  }
+  if (sql.includes('delete from public.referral_registrations')) {
+    db.referrals = db.referrals.filter((row) => row.referred_user_id !== p[0] || row.first_payment_at);
+    return { rows: [] };
+  }
   if (sql.includes('insert into public.app_auth_credentials')) {
     db.credentials.push({
       user_id: p[0],
@@ -55,12 +93,26 @@ async function fakeQuery(sql: string, params: unknown[] = []) {
     return { rows: [] };
   }
   if (sql.includes('insert into public.email_verification_flows')) {
-    db.flows.push({ flow_token_hash: p[0], email: p[1], purpose: p[2], password_hash: p[3], display_name: p[4], expires_at: p[5] });
+    db.flows.push({
+      flow_token_hash: p[0], email: p[1], purpose: p[2], password_hash: p[3], display_name: p[4],
+      referral_code: p[5], created_at: tick(), expires_at: p[6],
+    });
+    return { rows: [] };
+  }
+  if (sql.includes('delete from public.email_verification_flows') && sql.includes('expires_at <= now()')) {
+    const scoped = sql.includes('email = $1');
+    db.flows = db.flows.filter((row) => row.expires_at > now() || (scoped && row.email !== p[0]));
     return { rows: [] };
   }
   if (sql.includes('delete from public.email_verification_flows')) {
     db.flows = db.flows.filter((row) => row.email !== p[0]);
     return { rows: [] };
+  }
+  if (sql.includes('count(*)') && sql.includes('from public.email_verification_flows')) {
+    const windowStart = Date.now() - Number(p[1]) * 60_000;
+    const count = db.flows.filter((row) => row.email === p[0] && row.purpose === 'signup' && !row.password_hash
+      && row.expires_at > now() && Date.parse(row.created_at) > windowStart).length;
+    return { rows: [{ count }] };
   }
   if (sql.includes('from public.email_verification_flows')) {
     const flow = db.flows.find((row) => row.flow_token_hash === p[0] && row.email === p[1] && row.expires_at > now());
@@ -115,7 +167,16 @@ vi.mock('../../core', async () => {
 });
 vi.mock('../../core/billing', async () => {
   const actual = await vi.importActual<typeof import('../../core/billing')>('../../core/billing');
-  return { ...actual, activateSecangkirTrial: vi.fn(async () => undefined) };
+  return {
+    ...actual,
+    activateSecangkirTrial: vi.fn(async (_client: unknown, payload: { userId: string }) => {
+      db.trials.push({ user_id: payload.userId, started_at: tick() });
+    }),
+    restartSecangkirTrial: vi.fn(async (_client: unknown, payload: { userId: string; startedAt: string }) => {
+      db.trials = db.trials.filter((row) => row.user_id !== payload.userId);
+      db.trials.push({ user_id: payload.userId, started_at: payload.startedAt });
+    }),
+  };
 });
 vi.mock('../../core/session', () => ({ createSession: vi.fn(), revokeUserSessions: vi.fn(async () => undefined) }));
 vi.mock('../../core/email', async () => {
@@ -129,7 +190,14 @@ vi.mock('../../core/email', async () => {
   };
 });
 vi.mock('bcryptjs', () => ({ default: { hash: vi.fn(async (p: string) => `hashed_${p}`), compare: vi.fn() } }));
-vi.mock('../../lib/affiliateWebhookHelper', () => ({ handleReferralRegistration: vi.fn() }));
+vi.mock('../../lib/affiliateWebhookHelper', () => ({
+  handleReferralRegistration: vi.fn(async (_pool: unknown, userId: string, referralCode?: string) => {
+    // Like the real one: a user keeps the first referral recorded for it.
+    if (referralCode && !db.referrals.some((row) => row.referred_user_id === userId)) {
+      db.referrals.push({ referred_user_id: userId, referral_code: referralCode, first_payment_at: null });
+    }
+  }),
+}));
 
 import { sendOwnerClaimOtpEmail, sendSignupOtpEmail } from '../../core/email';
 import authRouter from '../auth';
@@ -138,12 +206,12 @@ const EMAIL = 'pemilik@kedai.id';
 const OTHER_EMAIL = 'tidak-ada@kedai.id';
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
-async function run(path: string, body: Record<string, unknown>) {
+async function run(path: string, body: Record<string, unknown>, query: Record<string, string> = {}) {
   const layer = (authRouter as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: RequestHandler }> } }> })
     .stack.find((entry) => entry.route?.path === path && entry.route.methods.post);
   if (!layer?.route) throw new Error(`route ${path} not found`);
   const req = {
-    method: 'POST', originalUrl: path, body, params: {}, query: {}, cookies: {}, headers: {},
+    method: 'POST', originalUrl: path, body, params: {}, query, cookies: {}, headers: {},
     ip: '203.0.113.9', socket: { remoteAddress: '203.0.113.9' }, header: () => undefined, get: () => undefined,
   } as unknown as Request;
   const res = {
@@ -168,8 +236,8 @@ function lastEmailedCode() {
   return sent?.code as string;
 }
 
-async function register(password: string, username = 'Kedai Pemilik') {
-  const { res, error } = await run('/api/auth/register', { email: EMAIL, password, username });
+async function register(password: string, username = 'Kedai Pemilik', ref?: string) {
+  const { res, error } = await run('/api/auth/register', { email: EMAIL, password, username }, ref ? { ref } : {});
   expect(error).toBeUndefined();
   return { token: res.body.verificationToken as string, code: lastEmailedCode(), body: res.body };
 }
@@ -186,6 +254,9 @@ describe('a second sign-up for the same email', () => {
     db.profiles = [];
     db.codes = [];
     db.flows = [];
+    db.stores = [];
+    db.trials = [];
+    db.referrals = [];
     client.query.mockClear();
     vi.mocked(sendSignupOtpEmail).mockClear();
     vi.mocked(sendOwnerClaimOtpEmail).mockClear();
@@ -261,6 +332,9 @@ describe('resending a code needs the flow token', () => {
     db.profiles = [];
     db.codes = [];
     db.flows = [];
+    db.stores = [];
+    db.trials = [];
+    db.referrals = [];
     client.query.mockClear();
     vi.mocked(sendSignupOtpEmail).mockClear();
     vi.mocked(sendOwnerClaimOtpEmail).mockClear();
@@ -325,5 +399,134 @@ describe('resending a code needs the flow token', () => {
     expect(typeof missing.res.body.verificationToken).toBe('string');
     // Only the existing unverified login got an email.
     expect(sendSignupOtpEmail).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the confirmed sign-up decides the account data', () => {
+  beforeEach(() => {
+    db.credentials = [];
+    db.profiles = [];
+    db.codes = [];
+    db.flows = [];
+    db.stores = [];
+    db.trials = [];
+    db.referrals = [];
+    client.query.mockClear();
+  });
+
+  const account = () => {
+    const login = credential();
+    return {
+      profile: db.profiles.find((row) => row.id === login?.user_id),
+      stores: db.stores.filter((row) => row.owner_id === login?.user_id),
+      trials: db.trials.filter((row) => row.user_id === login?.user_id),
+      referrals: db.referrals.filter((row) => row.referred_user_id === login?.user_id),
+    };
+  };
+
+  it('when the other person signed up first, nothing of that sign-up survives the owner confirming', async () => {
+    const attacker = await register('password-penyerang', 'penyerang', 'REF-PENYERANG');
+    expect(account().profile?.display_name).toBe('penyerang');
+    expect(account().referrals[0]?.referral_code).toBe('REF-PENYERANG');
+
+    const owner = await register('password-pemilik', 'Kopi Senja', 'REF-PEMILIK');
+    const ownerFlow = db.flows.find((row) => row.flow_token_hash === sha(owner.token));
+
+    const { error } = await confirm(owner.token, owner.code);
+    expect(error).toBeUndefined();
+
+    const { profile, stores, trials, referrals } = account();
+    expect(credential()?.password_hash).toBe('hashed_password-pemilik');
+    expect(profile?.display_name).toBe('Kopi Senja');
+    expect(profile?.username).toBe('kopi_senja');
+    expect(stores.map((row) => row.store_name)).toEqual(['Kedai Kopi Senja']);
+    expect(trials).toHaveLength(1);
+    expect(trials[0].started_at).toBe(ownerFlow?.created_at);
+    expect(referrals.map((row) => row.referral_code)).toEqual(['REF-PEMILIK']);
+
+    // The other flow is closed and cannot bring its data back.
+    expect((await confirm(attacker.token, attacker.code)).error).toMatchObject({ status: 400 });
+    expect(account().profile?.display_name).toBe('Kopi Senja');
+  });
+
+  it('when the owner signed up first, a later sign-up changes nothing on the confirmed account', async () => {
+    const owner = await register('password-pemilik', 'Kopi Senja');
+    const ownerFlow = db.flows.find((row) => row.flow_token_hash === sha(owner.token));
+    await register('password-penyerang', 'penyerang', 'REF-PENYERANG');
+
+    const { error } = await confirm(owner.token, owner.code);
+    expect(error).toBeUndefined();
+
+    const { profile, stores, trials, referrals } = account();
+    expect(credential()?.password_hash).toBe('hashed_password-pemilik');
+    expect(profile?.display_name).toBe('Kopi Senja');
+    expect(profile?.username).toBe('kopi_senja');
+    expect(stores.map((row) => row.store_name)).toEqual(['Kedai Kopi Senja']);
+    expect(trials).toHaveLength(1);
+    expect(trials[0].started_at).toBe(ownerFlow?.created_at);
+    // The owner's sign-up had no referral, so the other sign-up's referral is not kept either.
+    expect(referrals).toHaveLength(0);
+  });
+
+  it('a code confirmed from the login screen keeps the account data as it is', async () => {
+    await register('password-pemilik', 'Kopi Senja', 'REF-PEMILIK');
+    const before = JSON.stringify(account());
+
+    const login = await run('/api/auth/verification/resend', { email: EMAIL, intent: 'login' });
+    const { error } = await confirm(login.res.body.verificationToken as string, lastEmailedCode(), 'login');
+    expect(error).toBeUndefined();
+    expect(credential()?.email_verified_at).toBeTruthy();
+    expect(JSON.stringify(account())).toBe(before);
+  });
+});
+
+describe('verification flow rows do not pile up', () => {
+  beforeEach(() => {
+    db.credentials = [];
+    db.profiles = [];
+    db.codes = [];
+    db.flows = [];
+    db.stores = [];
+    db.trials = [];
+    db.referrals = [];
+    client.query.mockClear();
+    vi.mocked(sendSignupOtpEmail).mockClear();
+  });
+
+  it('starting a flow deletes expired flows of this email and of other emails', async () => {
+    const past = new Date(Date.now() - 60_000).toISOString();
+    db.flows.push(
+      { flow_token_hash: 'lama-1', email: EMAIL, purpose: 'signup', password_hash: 'x', display_name: 'a', referral_code: null, created_at: past, expires_at: past },
+      { flow_token_hash: 'lama-2', email: OTHER_EMAIL, purpose: 'signup', password_hash: null, display_name: null, referral_code: null, created_at: past, expires_at: past },
+    );
+    await register('password-pemilik');
+    expect(db.flows.map((row) => row.flow_token_hash)).not.toContain('lama-1');
+    expect(db.flows.map((row) => row.flow_token_hash)).not.toContain('lama-2');
+    expect(db.flows).toHaveLength(1);
+  });
+
+  it('login screen resends without a token start only a few flows per email', async () => {
+    await register('password-pemilik');
+    vi.mocked(sendSignupOtpEmail).mockClear();
+    const flowsBefore = db.flows.length;
+
+    const answers = [];
+    for (let i = 0; i < 6; i += 1) {
+      const attempt = await run('/api/auth/verification/resend', { email: EMAIL, intent: 'login' });
+      expect(attempt.error).toBeUndefined();
+      answers.push(attempt.res.body);
+    }
+
+    expect(db.flows.length - flowsBefore).toBe(3);
+    expect(sendSignupOtpEmail).toHaveBeenCalledTimes(3);
+    // The answer looks the same once the limit is reached.
+    expect(new Set(answers.map((body) => body.message)).size).toBe(1);
+    expect(answers.every((body) => typeof body.verificationToken === 'string')).toBe(true);
+
+    // A screen that holds its login flow token still gets a new code for that same flow.
+    const held = answers[0].verificationToken as string;
+    const again = await run('/api/auth/verification/resend', { email: EMAIL, intent: 'login', flowToken: held });
+    expect(again.res.body.verificationToken).toBe(held);
+    expect(db.flows.length - flowsBefore).toBe(3);
   });
 });
