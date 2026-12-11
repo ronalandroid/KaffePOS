@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import { pool } from './core/db';
+import { log, serializeError } from './core/errors';
 
 type Queryable = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
 
@@ -864,8 +865,13 @@ function isLockTimeout(error: unknown) {
  * existed) dropped and re-added the constraint without 'loyalty', and rolling forward again
  * would otherwise skip the bootstrap because the stored checksum still matches. Normally this
  * is one catalog SELECT; DDL only runs when the definition is missing a type.
+ *
+ * A constraint whose definition is complete but still NOT VALID (an earlier VALIDATE hit the
+ * lock timeout after the ALTER succeeded) is validated here, so a later boot finishes the job.
  */
-export async function ensureNotificationTypeConstraint(db: Queryable): Promise<{ repaired: boolean }> {
+export async function ensureNotificationTypeConstraint(
+  db: Queryable,
+): Promise<{ repaired: boolean; validated: boolean }> {
   const result = await db.query(`
     select
       to_regclass('public.notifications') is not null as table_exists,
@@ -874,14 +880,24 @@ export async function ensureNotificationTypeConstraint(db: Queryable): Promise<{
         from pg_constraint con
         where con.conname = 'notifications_type_check'
           and con.conrelid = to_regclass('public.notifications')
-      ) as definition
+      ) as definition,
+      (
+        select con.convalidated
+        from pg_constraint con
+        where con.conname = 'notifications_type_check'
+          and con.conrelid = to_regclass('public.notifications')
+      ) as convalidated
   `);
   const row = result.rows[0];
-  if (!row || row.table_exists !== true) return { repaired: false };
+  if (!row || row.table_exists !== true) return { repaired: false, validated: false };
 
   const definition = typeof row.definition === 'string' ? row.definition : '';
   const complete = NOTIFICATION_TYPES.every((type) => definition.includes(`'${type}'`));
-  if (definition && complete) return { repaired: false };
+  if (definition && complete) {
+    if (row.convalidated !== false) return { repaired: false, validated: false };
+    await db.query('alter table public.notifications validate constraint notifications_type_check');
+    return { repaired: false, validated: true };
+  }
 
   // NOT VALID keeps the ACCESS EXCLUSIVE lock short (no table scan); VALIDATE then scans
   // under a lighter lock. The new list is a superset of every older list.
@@ -892,7 +908,7 @@ export async function ensureNotificationTypeConstraint(db: Queryable): Promise<{
       check (type in (${NOTIFICATION_TYPES_SQL})) not valid
   `);
   await db.query('alter table public.notifications validate constraint notifications_type_check');
-  return { repaired: true };
+  return { repaired: true, validated: true };
 }
 
 async function withLockRetry<T>(run: () => Promise<T>, sleep: (ms: number) => Promise<void>): Promise<T> {
@@ -903,6 +919,23 @@ async function withLockRetry<T>(run: () => Promise<T>, sleep: (ms: number) => Pr
       if (!isLockTimeout(error) || attempt >= LOCK_RETRY_DELAYS_MS.length) throw error;
       await sleep(LOCK_RETRY_DELAYS_MS[attempt]);
     }
+  }
+}
+
+/**
+ * Repair notifications_type_check without ever failing startup. If the repair still cannot get
+ * its lock after the retries, the old constraint keeps rejecting unknown types; only the newest
+ * types (such as 'loyalty') stay blocked until the next boot, which is less harmful than the API
+ * being down.
+ */
+async function repairNotificationTypeConstraint(db: Queryable, sleep: (ms: number) => Promise<void>) {
+  try {
+    await withLockRetry(() => ensureNotificationTypeConstraint(db), sleep);
+  } catch (error) {
+    log('error', 'schema_bootstrap.notifications_type_check_repair_failed', {
+      error: serializeError(error),
+      action: 'Restart the API when traffic is low, or apply migration 20261211_0901 by hand.',
+    });
   }
 }
 
@@ -934,14 +967,14 @@ export async function bootstrapAllSchemas(
       [BOOTSTRAP_STATE_ID],
     );
     if (state.rows[0]?.checksum === checksum) {
-      await withLockRetry(() => ensureNotificationTypeConstraint(client), sleep);
+      await repairNotificationTypeConstraint(client, sleep);
       return { skipped: true };
     }
 
     await withLockRetry(async () => {
       for (const step of BOOTSTRAP_STEPS) await step(client);
     }, sleep);
-    await withLockRetry(() => ensureNotificationTypeConstraint(client), sleep);
+    await repairNotificationTypeConstraint(client, sleep);
 
     await client.query(
       `
