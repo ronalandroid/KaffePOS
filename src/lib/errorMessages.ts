@@ -117,7 +117,18 @@ export function normalizeUserFacingError(
       ? trimmed
       : 'Sesi login berakhir. Silakan masuk ulang.';
   }
-  if (status === 403) return 'Akses akun ini tidak diizinkan untuk tindakan tersebut.';
+  if (status === 403) {
+    // Backend 403s that tell the user what to do next (admin MFA code, view-only demo, plan limit).
+    const looksLikeActionable403 = [
+      'kode mfa admin',
+      'admin mfa wajib diaktifkan',
+      'akun demo hanya untuk dilihat',
+      'upgrade paket',
+    ].some((pattern) => lower.includes(pattern));
+    return trimmed && looksLikeActionable403 && !isUnsafeMessage(trimmed)
+      ? trimmed
+      : 'Akses akun ini tidak diizinkan untuk tindakan tersebut.';
+  }
   if (status === 404) return 'Data tidak ditemukan. Coba muat ulang halaman.';
   if (status === 409 && !isUnsafeMessage(trimmed)) return trimmed || 'Data sudah berubah. Muat ulang lalu coba lagi.';
   if ((status === 400 || status === 422) && !isUnsafeMessage(trimmed)) {
