@@ -44,7 +44,7 @@ type AuthCtx = {
   signOut: () => Promise<void>;
   resetPassword: (email: string) => Promise<{ error: string | null }>;
   updatePassword: (password: string) => Promise<{ error: string | null }>;
-  resendVerification: (email: string) => Promise<{ error: string | null }>;
+  resendVerification: (email: string, intent?: 'register' | 'login') => Promise<{ error: string | null }>;
   verifyEmailCode: (email: string, code: string) => Promise<{ error: string | null }>;
   refreshProfile: () => Promise<void>;
 };
@@ -336,9 +336,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const resendVerification = useCallback(async (email: string) => {
+  const resendVerification = useCallback(async (email: string, intent?: 'register' | 'login') => {
     try {
-      await resendVerificationRequest({ email: email.trim().toLowerCase() });
+      await resendVerificationRequest({ email: email.trim().toLowerCase(), ...(intent ? { intent } : {}) });
       return { error: null };
     } catch (error) {
       return { error: normalizeUserFacingError(error, 'Gagal mengirim ulang kode verifikasi.') };

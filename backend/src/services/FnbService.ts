@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import {
   ApiError,
   assertStoreOwned,
+  pool,
   toNumber,
   withTransaction,
 } from '../core';
@@ -81,17 +82,18 @@ export function normalizeShiftClosing(row: Record<string, unknown>) {
 
 export class FnbService {
   static async listOpenBills(storeId: string, userId: string) {
+    // Check access on every call, before the cache. The cache is keyed by store only, so
+    // reading it first would hand one tenant's open bills to any caller who names the store.
+    await assertStoreOwned(pool, storeId, userId);
+
     const cacheKey = `open-bills:${storeId}`;
     const cached = cache.get<ReturnType<typeof normalizeOpenBill>[]>(cacheKey);
     if (cached) return cached;
 
-    const result = await withTransaction(async (client) => {
-      await assertStoreOwned(client, storeId, userId);
-      return client.query(
-        'select * from public.open_bills where store_id = $1 and status = $2 order by updated_at desc',
-        [storeId, 'open'],
-      );
-    });
+    const result = await pool.query(
+      'select * from public.open_bills where store_id = $1 and status = $2 order by updated_at desc',
+      [storeId, 'open'],
+    );
 
     const items = result.rows.map(normalizeOpenBill);
     cache.set(cacheKey, items, 15_000);

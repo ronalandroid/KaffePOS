@@ -19,7 +19,8 @@ vi.mock('../../core', async () => {
 
 vi.mock('bcryptjs', () => ({ default: { hash: vi.fn(async () => 'hashed') } }));
 
-import storesRouter from '../stores';
+import storesRouter, { CASHIER_EMAIL_TAKEN_MESSAGE } from '../stores';
+import { STORE_LOGO_INVALID_MESSAGE } from '../../lib/storeLogo';
 
 const OWNER = '22222222-2222-4222-8222-222222222222';
 const STORE = '11111111-1111-4111-8111-111111111111';
@@ -46,7 +47,7 @@ function mockDb(plan: Record<string, unknown>, existingStores: number) {
   });
 }
 
-async function run(method: 'post', path: string, body: Record<string, unknown>) {
+async function run(method: 'post' | 'patch', path: string, body: Record<string, unknown>, params: Record<string, string> = {}) {
   const layer = (storesRouter as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: RequestHandler }> } }> })
     .stack.find((entry) => entry.route?.path === path && entry.route.methods[method]);
   if (!layer?.route) throw new Error(`route ${path} not found`);
@@ -54,7 +55,7 @@ async function run(method: 'post', path: string, body: Record<string, unknown>) 
     method: method.toUpperCase(),
     originalUrl: path,
     body,
-    params: {},
+    params,
     query: {},
     authUser: { id: OWNER, email: 'owner@kedai.id', role: 'owner_admin', permissions: [] },
   } as unknown as Request;
@@ -129,5 +130,68 @@ describe('POST /api/cashiers plan limit', () => {
     const { error } = await run('post', '/api/cashiers', { ...cashierBody, email: 'kaffeposapp@gmail.com' });
     expect(error).toMatchObject({ status: 409 });
     expect(client.query.mock.calls.some(([sql]) => String(sql).includes('insert into public.app_auth_credentials'))).toBe(false);
+  });
+});
+
+describe('POST /api/cashiers email ownership', () => {
+  beforeEach(() => client.query.mockReset());
+
+  it('creates the cashier login unverified, so the cashier has to confirm the email first', async () => {
+    mockDb(PLANS.signature, 1);
+    const { res, error } = await run('post', '/api/cashiers', cashierBody);
+    expect(error).toBeUndefined();
+    expect(res.body).toMatchObject({ needsEmailVerification: true });
+    const insert = client.query.mock.calls.find(([sql]) => String(sql).includes('insert into public.app_auth_credentials'));
+    expect(String(insert?.[0])).toMatch(/values \(\$1, \$2, \$3, null, now\(\)\)/);
+    expect(String(insert?.[0])).not.toMatch(/\$3, now\(\)/);
+  });
+
+  it('refuses an email that already belongs to another KaffePOS account', async () => {
+    mockDb(PLANS.signature, 1);
+    const base = client.query.getMockImplementation()!;
+    client.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes('select user_id from public.app_auth_credentials where email = $1')) {
+        return { rows: [{ user_id: 'someone-else' }] };
+      }
+      return base(sql, params);
+    });
+    const { error } = await run('post', '/api/cashiers', cashierBody);
+    expect(error).toMatchObject({ status: 409, message: CASHIER_EMAIL_TAKEN_MESSAGE });
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes('insert into public.app_auth_credentials'))).toBe(false);
+  });
+
+  it('asks for a new verification when the owner changes a cashier email', async () => {
+    const CASHIER = '33333333-3333-4333-8333-333333333333';
+    mockDb(PLANS.signature, 1);
+    const { error } = await run('patch', '/api/cashiers/:cashierId', { email: 'kasir-baru@kedai.id' }, { cashierId: CASHIER });
+    expect(error).toBeUndefined();
+    const update = client.query.mock.calls.find(([sql]) => String(sql).includes('update public.app_auth_credentials'));
+    expect(String(update?.[0])).toContain('email_verified_at = $2');
+    expect(update?.[1]).toEqual(['kasir-baru@kedai.id', null, expect.any(String), CASHIER]);
+  });
+});
+
+describe('PATCH /api/stores logo', () => {
+  beforeEach(() => client.query.mockReset());
+
+  it('refuses a logo that is not an http(s) link before saving anything', async () => {
+    mockDb(PLANS.signature, 1);
+    const { error } = await run('patch', '/api/stores/:storeId', { logo_url: 'javascript:alert(1)' }, { storeId: STORE });
+    expect(error).toMatchObject({ status: 400, message: STORE_LOGO_INVALID_MESSAGE });
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes('update public.stores'))).toBe(false);
+  });
+
+  it('saves an https logo link', async () => {
+    mockDb(PLANS.signature, 1);
+    const base = client.query.getMockImplementation()!;
+    client.query.mockImplementation(async (sql: string, params?: unknown[]) => (
+      String(sql).includes('update public.stores')
+        ? { rows: [{ id: STORE, owner_id: OWNER, store_name: 'Kedai', logo_url: params?.[0] }] }
+        : base(sql, params)
+    ));
+    const { error } = await run('patch', '/api/stores/:storeId', { logo_url: 'https://cdn.kedai.id/logo.png' }, { storeId: STORE });
+    expect(error).toBeUndefined();
+    const update = client.query.mock.calls.find(([sql]) => String(sql).includes('update public.stores'));
+    expect(update?.[1]?.[0]).toBe('https://cdn.kedai.id/logo.png');
   });
 });

@@ -22,7 +22,7 @@ import {
   type AuthenticatedUser,
 } from '../core/middleware';
 import { createTotpSecret } from '../middleware/mfa';
-import adminMfaRouter from './admin-mfa';
+import adminMfaRouter, { adminMfaCodeRateKey, adminMfaCodeRateLimiter } from './admin-mfa';
 
 function currentTotp(secret: string) {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -169,5 +169,25 @@ describe('admin MFA routes', () => {
     expect(res.body).toMatchObject({ verified: true });
     const stamp = client.query.mock.calls.find(([sql]) => String(sql).includes('set mfa_verified_at = now()'));
     expect(stamp?.[1]).toEqual(['session-1', 'admin-1']);
+  });
+});
+
+describe('admin MFA code limiter', () => {
+  function tryCode(ip: string) {
+    const req = makeReq('/api/admin/mfa/verify', { method: 'POST', ip, socket: { remoteAddress: ip } } as Partial<Request>);
+    const next = vi.fn();
+    adminMfaCodeRateLimiter(req, makeRes() as unknown as Response, next);
+    return next.mock.calls[0]?.[0];
+  }
+
+  it('keys attempts by admin and client IP', () => {
+    expect(adminMfaCodeRateKey(makeReq('/x', { ip: '198.51.100.7' } as Partial<Request>))).toBe('admin-1|198.51.100.7');
+  });
+
+  it('locks only the source that used up the tries, not the admin everywhere', () => {
+    const attacker = '198.51.100.20';
+    for (let i = 0; i < 10; i += 1) expect(tryCode(attacker)).toBeUndefined();
+    expect(tryCode(attacker)).toMatchObject({ status: 429 });
+    expect(tryCode('192.0.2.44')).toBeUndefined();
   });
 });
