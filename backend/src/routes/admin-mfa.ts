@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { pool, withTransaction, ApiError, authenticate, requireAdmin, log, createRateLimiter, type PoolClient } from '../core';
 import {
@@ -11,6 +11,7 @@ import {
   ensureMfaTables,
 } from '../middleware/mfa';
 import { writeAuditLog, getRequestAuditFields } from '../lib/auditLog';
+import { getClientIp } from '../lib/clientIp';
 
 const router = Router();
 
@@ -22,12 +23,20 @@ const mfaVerifySchema = z.object({
   token: z.string().trim().min(6),
 });
 
-// Each code check is a guess against a 6-digit TOTP, so limit attempts per admin account.
-const adminMfaCodeRateLimiter = createRateLimiter({
+/**
+ * Each code check is a guess against a 6-digit TOTP, so attempts are limited. The key is the
+ * admin account plus the client IP: keyed by account alone, anyone holding the password could
+ * burn the tries from their own machine and block the real admin from verifying elsewhere.
+ */
+export function adminMfaCodeRateKey(req: Request): string {
+  return `${req.authUser?.id ?? 'anonymous'}|${getClientIp(req) ?? 'unknown-ip'}`;
+}
+
+export const adminMfaCodeRateLimiter = createRateLimiter({
   name: 'admin-mfa-code',
   max: 10,
   windowMs: 15 * 60 * 1000,
-  key: (req) => req.authUser?.id ?? '',
+  key: adminMfaCodeRateKey,
   message: 'Terlalu banyak percobaan kode MFA. Tunggu 15 menit lalu coba lagi.',
 });
 
