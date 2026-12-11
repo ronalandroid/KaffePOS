@@ -176,6 +176,7 @@ export async function createKitchenOrderFromTransaction(
   client: PoolClient,
   payload: {
     id: string;
+    order_number?: string | null;
     store_id: string;
     source?: 'cashier' | 'waiter' | 'web' | 'app';
     customer_name?: string | null;
@@ -217,7 +218,7 @@ export async function createKitchenOrderFromTransaction(
     [
       payload.store_id,
       payload.id,
-      payload.id,
+      payload.order_number || payload.id,
       payload.source ?? 'cashier',
       payload.customer_name ?? null,
       payload.table_number ?? null,

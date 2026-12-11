@@ -77,6 +77,27 @@ export function makeIdempotencyKey(prefix: string): string {
   return `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
 }
 
+/**
+ * Identity of a new POS sale. `id` is a UUID because the checkout API and the offline
+ * replay validate it as one; `order_number` is the short number printed on the receipt
+ * and shown on the kitchen screen, for example "ORDER #A001-K3QZ".
+ */
+export function buildPosOrderIdentity(todayTransactionCount: number, makeId: () => string) {
+  const group = Math.floor(todayTransactionCount / 100);
+  const letter = String.fromCharCode(65 + Math.min(group, 25)); // A-Z mask
+  const num = (todayTransactionCount % 100) + 1;
+  const uniqueSuffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return {
+    id: makeId(),
+    order_number: `ORDER #${letter}${String(num).padStart(3, '0')}-${uniqueSuffix}`,
+  };
+}
+
+/** Receipt-facing number of a sale; older sales stored the readable number as the id. */
+export function getTransactionDisplayNumber(tx: { id: string; order_number?: string | null }) {
+  return tx.order_number?.trim() || tx.id;
+}
+
 export type PaymentPhase = 'idle' | 'creating' | 'snap_open' | 'pending' | 'success' | 'failed' | 'cancelled' | 'expired' | 'denied';
 
 export function getPaymentMessage(phase: PaymentPhase): string | null {

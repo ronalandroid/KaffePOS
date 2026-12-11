@@ -20,6 +20,7 @@ import {
   getReceiptSettings,
 } from '@/utils/receipt';
 import { useModalBehavior } from '@/hooks/useModalBehavior';
+import { getTransactionDisplayNumber } from './posHelpers';
 
 // ── Format helpers ───────────────────────────────────────────────────────────
 const fRp = (n: number) => 'Rp ' + new Intl.NumberFormat('id-ID').format(n || 0);
@@ -81,7 +82,7 @@ async function generateReceiptPDFBase64(tx:any, storeSettings:any): Promise<stri
 
   // ORDER ID Besar di Tengah
   doc.setFont('courier', 'bold'); doc.setFontSize(font + 5);
-  doc.text(tx.id, pw / 2, y, { align: 'center' }); 
+  doc.text(getTransactionDisplayNumber(tx), pw / 2, y, { align: 'center' }); 
   y += (font + 5) * 0.45 + 1;
 
   if (tx.customer_name) {
@@ -152,7 +153,7 @@ async function sharePDFToWhatsApp(tx:any, storeSettings:any): Promise<void> {
 
   await Share.share({
     title: `Struk ${storeSettings?.store_name || 'KaffePOS'}`,
-    text: `Struk transaksi ${tx.id}, total ${fRp(tx.total)}`,
+    text: `Struk transaksi ${getTransactionDisplayNumber(tx)}, total ${fRp(tx.total)}`,
     url: uri,
     dialogTitle: 'Kirim struk via...',
   });
@@ -299,7 +300,7 @@ export default function PrintActionSheet({
             <div>
               <h3 id="print-action-sheet-title" className="font-black text-slate-800 text-base">Cetak / Bagikan Struk</h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                {tx.id} &nbsp;·&nbsp; <span className="font-bold text-orange-500">{fRp(tx.total)}</span>
+                {getTransactionDisplayNumber(tx)} &nbsp;·&nbsp; <span className="font-bold text-orange-500">{fRp(tx.total)}</span>
               </p>
             </div>
             <button type="button" onClick={doClose} className="p-2 rounded-full bg-slate-100 active:scale-90" aria-label="Tutup">
@@ -314,7 +315,7 @@ export default function PrintActionSheet({
             className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-4 font-mono text-[11px] text-slate-700"
           >
             <div className="text-center font-black text-slate-900">{storeName}</div>
-            <div className="mt-1 text-center text-[10px] text-slate-500">{tx.id}</div>
+            <div className="mt-1 text-center text-[10px] text-slate-500">{getTransactionDisplayNumber(tx)}</div>
             {tx.customer_name && <div className="mt-1 text-center font-bold text-slate-800">{tx.customer_name}</div>}
             <div className="my-3 border-t border-dashed border-slate-300" />
             <div className="space-y-2">
@@ -453,7 +454,7 @@ function formatReceiptTextWA(tx:any, storeName: string): string {
   msg += `━━━━━━━━━━━━━━━━━━━━\n`;
   msg += `*${storeName}*\n`;
   msg += `${new Date(tx.date).toLocaleString('id-ID')}\n`;
-  msg += `No. ${tx.id}\n`;
+  msg += `No. ${getTransactionDisplayNumber(tx)}\n`;
   msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
   tx.items.forEach((item:any) => {
     msg += `• ${item.name} x${item.qty}\n`;

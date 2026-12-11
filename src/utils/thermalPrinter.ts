@@ -34,6 +34,7 @@ export interface PrintData {
   customLine2?: string;
   transaction: {
     id: string;
+    order_number?: string | null;
     date: string;
     cashier: string;
     method: string;
@@ -187,7 +188,7 @@ export async function buildReceiptBytes(data: PrintData): Promise<Uint8Array> {
   if (data.headerText) line(data.headerText);
   divLine();
   add(CMD.ALIGN_LEFT);
-  if (data.showTrxId !== false) line('No: ' + data.transaction.id);
+  if (data.showTrxId !== false) line('No: ' + (data.transaction.order_number || data.transaction.id));
   line('Tgl: ' + fDate(data.transaction.date));
   if (data.showCashier !== false) line('Kasir: ' + data.transaction.cashier);
   divLine();
@@ -426,7 +427,7 @@ export async function printReceiptBrowser(data: PrintData): Promise<void> {
         ${data.phone ? `<div class="center muted">WA: ${esc(data.phone)}</div>` : ''}
         ${data.headerText ? `<div class="center">${esc(data.headerText)}</div>` : ''}
         <div class="divider">${esc(divider)}</div>
-        ${data.showTrxId !== false ? `<div class="muted">No: ${esc(data.transaction.id)}</div>` : ''}
+        ${data.showTrxId !== false ? `<div class="muted">No: ${esc(data.transaction.order_number || data.transaction.id)}</div>` : ''}
         <div class="muted">Tgl: ${esc(fDate(data.transaction.date))}</div>
         ${data.showCashier !== false ? `<div class="muted">Kasir: ${esc(data.transaction.cashier)}</div>` : ''}
         <div class="divider">${esc(divider)}</div>

@@ -24,6 +24,7 @@ import {
   type StockBulkImportRow,
 } from '../lib/stockImport';
 import { calculateStockAdjustmentDelta, stockAdjustmentInputSchema } from '../lib/stockAdjustment';
+import { stockRestockInputSchema } from '../lib/stockRestock';
 import { InventoryService } from '../services/InventoryService';
 
 const router = Router();
@@ -637,47 +638,19 @@ router.post(
 router.patch('/api/inventory/:id', requirePermission('can_manage_inventory'), async (req, res, next) => {
   try {
     const itemId = storeIdSchema.parse(req.params.id);
-    const payload = pickDefined(req.body as Record<string, unknown>, [
-      'name',
-      'sku',
-      'stock',
-      'unit',
-      'base_unit',
-      'purchase_unit',
-      'conversion_ratio',
-      'min_stock',
-      'cost_per_unit',
-      'is_active',
-    ]);
-    const { clause, values } = buildUpdateClause(payload);
+    const item = await InventoryService.updateInventoryItem(itemId, req.body as Record<string, unknown>, req.authUser!.id);
+    res.json(item);
+  } catch (error) {
+    next(error);
+  }
+});
 
-    const result = await withTransaction(async (client) => {
-      const existing = await client.query(
-        `
-          select i.id
-          from public.inventory i
-          join public.stores s on s.id = i.store_id
-          where i.id = $1 and s.owner_id = $2
-          limit 1
-        `,
-        [itemId, req.authUser!.id],
-      );
-      if (!existing.rows[0]) {
-        throw new ApiError(404, 'Inventaris tidak ditemukan.');
-      }
-
-      return client.query(
-        `
-          update public.inventory
-          set ${clause}, updated_at = now()
-          where id = $${values.length + 1}
-          returning ${inventoryColumns}
-        `,
-        [...values, itemId],
-      );
-    });
-
-    res.json(normalizeInventory(result.rows[0]));
+router.post('/api/inventory/:id/restock', requirePermission('can_manage_inventory'), async (req, res, next) => {
+  try {
+    const itemId = storeIdSchema.parse(req.params.id);
+    const payload = stockRestockInputSchema.parse(req.body);
+    const item = await InventoryService.restockInventoryItem(itemId, payload, req.authUser!.id);
+    res.json(item);
   } catch (error) {
     next(error);
   }

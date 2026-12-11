@@ -21,13 +21,20 @@ export type ApiRecord = Record<string, unknown>;
 
 export class ApiError extends Error {
   status: number;
+  /** Machine-readable code from the backend error body, for example PLAN_LIMIT_REACHED. */
+  code: string | null;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code: string | null = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
   }
 }
+
+// Error codes whose backend message is written for the user and must reach them as-is,
+// even on a status (such as 403) that is otherwise replaced with a generic message.
+const USER_FACING_ERROR_CODES = new Set(['PLAN_LIMIT_REACHED']);
 
 export function resolveApiBaseUrl() {
   return resolveRuntimeApiBaseUrl({
@@ -48,16 +55,28 @@ async function getAccessToken() {
 }
 
 export async function readErrorMessage(response: Response) {
+  return (await readErrorDetails(response)).message;
+}
+
+export async function readErrorDetails(response: Response): Promise<{ message: string; code: string | null }> {
   try {
     // Accept both the flat `{ message }` shape and the structured `{ error: { code, message } }`
     // shape so the reader is robust to either backend error-handler format.
-    const data = await readJsonResponse<{ message?: string; error?: { message?: string }; errors?: Array<{ message?: string }> }>(response);
-    return normalizeUserFacingError({
-      message: data.message || data.error?.message || data.errors?.[0]?.message || `Request gagal (${response.status})`,
-      status: response.status,
-    });
+    const data = await readJsonResponse<{ message?: string; code?: string; error?: { message?: string; code?: string }; errors?: Array<{ message?: string }> }>(response);
+    const rawMessage = data.message || data.error?.message || data.errors?.[0]?.message || `Request gagal (${response.status})`;
+    const code = data.error?.code || data.code || null;
+    if (code && USER_FACING_ERROR_CODES.has(code) && rawMessage.trim()) {
+      return { message: rawMessage.trim(), code };
+    }
+    return {
+      message: normalizeUserFacingError({ message: rawMessage, status: response.status }),
+      code,
+    };
   } catch {
-    return normalizeUserFacingError({ message: `Request gagal (${response.status})`, status: response.status });
+    return {
+      message: normalizeUserFacingError({ message: `Request gagal (${response.status})`, status: response.status }),
+      code: null,
+    };
   }
 }
 
@@ -106,8 +125,8 @@ export async function apiFetch<T>(path: string, init: RequestInitWithJson = {}):
   }
 
   if (!response.ok) {
-    const message = await readErrorMessage(response);
-    throw new ApiError(message, response.status);
+    const { message, code } = await readErrorDetails(response);
+    throw new ApiError(message, response.status, code);
   }
 
   return readJsonResponse<T>(response);

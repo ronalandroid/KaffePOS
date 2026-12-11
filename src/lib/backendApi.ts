@@ -458,6 +458,12 @@ export const createInventoryItem = (payload: Record<string, unknown>) =>
   apiFetch<InventoryItem>('/api/inventory', { method: 'POST', json: payload });
 export const updateInventoryItem = (id: string, payload: Record<string, unknown>) =>
   apiFetch<InventoryItem>(`/api/inventory/${id}`, { method: 'PATCH', json: payload });
+export const restockInventoryItem = (id: string, payload: {
+  store_id: string;
+  qty: number;
+  total_cost: number;
+  restock_id: string;
+}) => apiFetch<InventoryItem>(`/api/inventory/${id}/restock`, { method: 'POST', json: payload });
 export const removeInventoryItem = (id: string) =>
   apiFetch<{ success: boolean }>(`/api/inventory/${id}`, { method: 'DELETE' });
 export const createInventoryAdjustment = (payload: {
@@ -676,6 +682,35 @@ export const submitBetaFeedback = (payload: {
 
 export const getTransactions = (storeId: string) =>
   apiFetch<ApiListResponse<Transaction>>(`/api/transactions?storeId=${encodeURIComponent(storeId)}`);
+
+const REPORT_PAGE_SIZE = 1000;
+const REPORT_MAX_PAGES = 50;
+
+/**
+ * Every transaction of a store in a date range, fetched page by page. The plain
+ * getTransactions() returns only the newest 500, which is too few for monthly or custom
+ * reports. `truncated` is true when the page cap stopped the walk early.
+ */
+export async function getAllTransactionsInRange(
+  storeId: string,
+  range: { from?: string | null; to?: string | null } = {},
+): Promise<{ items: Transaction[]; truncated: boolean }> {
+  const items: Transaction[] = [];
+  for (let page = 0; page < REPORT_MAX_PAGES; page += 1) {
+    const params = new URLSearchParams({
+      storeId,
+      limit: String(REPORT_PAGE_SIZE),
+      offset: String(page * REPORT_PAGE_SIZE),
+    });
+    if (range.from) params.set('from', range.from);
+    if (range.to) params.set('to', range.to);
+    const response = await apiFetch<ApiListResponse<Transaction>>(`/api/transactions?${params.toString()}`);
+    const pageItems = response.items || [];
+    items.push(...pageItems);
+    if (pageItems.length < REPORT_PAGE_SIZE) return { items, truncated: false };
+  }
+  return { items, truncated: true };
+}
 export const checkoutTransaction = (payload: Record<string, unknown>) =>
   apiFetch<Transaction>('/api/transactions/checkout', { method: 'POST', json: payload });
 export const voidTransactionRequest = (

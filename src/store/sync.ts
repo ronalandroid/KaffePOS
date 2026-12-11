@@ -110,7 +110,9 @@ export async function flushPending() {
 
   await processOfflineOutbox(storeId, {
     'transaction.create': async (item) => {
-      const data = await checkoutTransaction(item.payload);
+      // offline_replay tells the server the sale already happened on the device, so stock
+      // that ran out meanwhile is recorded as a shortfall instead of rejecting the sale.
+      const data = await checkoutTransaction({ ...item.payload, offline_replay: true });
       const savedTx = data as Transaction;
       markInserted(savedTx.id);
       useStore.setState((state) => ({

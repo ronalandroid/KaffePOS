@@ -367,5 +367,9 @@ async function setItemStatus(storeId: string, itemId: string, status: OfflineSyn
 function isConflictError(error: unknown) {
   if (!error || typeof error !== 'object') return false;
   const maybeStatus = (error as { status?: unknown }).status;
+  // A sale held back by the free plan limit will fail the same way on every automatic
+  // retry. Park it as "Perlu dicek" so it stays on the device and in front of the owner
+  // until they upgrade and tap Ulangi.
+  if ((error as { code?: unknown }).code === 'PLAN_LIMIT_REACHED') return true;
   return maybeStatus === 409 || maybeStatus === 412;
 }

@@ -9,12 +9,21 @@ import { X, RefreshCw, CheckCircle2, Banknote, TicketPercent, Landmark, Smartpho
 import { useStore } from '@/hooks/useStore';
 import LoyaltyCheckoutModal from '@/components/loyalty/LoyaltyCheckoutModal';
 import { canProcessPosPaymentOffline } from '@/lib/offlinePolicy';
+import { getAvailablePosPaymentMethods } from '@/lib/posPayments';
 import type { SecurePaymentCreateResponse, SecurePaymentOrderStatus } from '@/lib/backendApi';
 import type { LoyaltyPassport, LoyaltyReward, LoyaltySettings } from '@/lib/loyalty';
 import type { OrderType } from '@/types';
 import { ORDER_TYPE_META, fRp, quickAmounts, getPaymentMessage, type PaymentPhase, type PosModalBehavior } from './posHelpers';
 
 type PaymentMethod = 'Tunai' | 'Transfer' | 'QRIS';
+
+const PAYMENT_METHOD_META = {
+  Tunai: { icon: Banknote, label: 'Tunai' },
+  QRIS: { icon: Smartphone, label: 'QRIS' },
+  Transfer: { icon: Landmark, label: 'Transfer' },
+} as const;
+
+const paymentMethodOptions = getAvailablePosPaymentMethods().map((id) => ({ id, ...PAYMENT_METHOD_META[id] }));
 
 type Props = {
   paymentModal: PosModalBehavior;
@@ -327,15 +336,12 @@ export default function PosPaymentModal({
           </div>
         </div>
 
-        {/* Payment method — compact 3-column grid */}
+        {/* Payment method — compact grid. POS QRIS is hidden while it is switched off
+            (see src/lib/posPayments.ts). */}
         <div className="space-y-3 mb-7">
           <p className="text-[11px] font-black text-stone-400 uppercase tracking-widest ml-1">Metode Pembayaran</p>
-          <div className="grid grid-cols-3 gap-2.5">
-            {([
-              { id: 'Tunai', icon: Banknote, label: 'Tunai' },
-              { id: 'QRIS', icon: Smartphone, label: 'QRIS' },
-              { id: 'Transfer', icon: Landmark, label: 'Transfer' },
-            ] as const).map((m) => {
+          <div className={`grid gap-2.5 ${paymentMethodOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            {paymentMethodOptions.map((m) => {
               const Icon = m.icon;
               return (
                 <button type="button" key={m.id} onClick={() => setMethod(m.id)}
