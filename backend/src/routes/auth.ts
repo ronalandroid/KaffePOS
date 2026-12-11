@@ -37,6 +37,8 @@ import { createSession, revokeUserSessions } from '../core/session';
 import {
   createEmailCode,
   getResetLink,
+  hashEmailCodeFlowToken,
+  sendOwnerClaimOtpEmail,
   sendSignupOtpEmail,
   sendPasswordResetEmail,
   sendWelcomeEmail,
@@ -145,7 +147,26 @@ const resendVerificationSchema = emailOnlySchema.extend({
 const verifyEmailSchema = z.object({
   email: z.string().trim().email(),
   code: z.string().trim().length(6),
+  /** The token returned with the code by register or resend; binds the code to this screen. */
+  flowToken: z.string().trim().min(20).max(200),
+  /** 'login' (code screen after a login attempt) only accepts the login code, never an owner sign-up code. */
+  intent: z.enum(['register', 'login']).optional(),
 });
+
+const CODE_INVALID_MESSAGE = 'Kode verifikasi salah atau sudah kedaluwarsa. Tekan Kirim Ulang, lalu masukkan kode terbaru dari email.';
+
+async function sendVerificationCodeEmail(
+  purpose: 'signup' | typeof OWNER_CLAIM_PURPOSE,
+  email: string,
+  code: string,
+  storeName: string,
+) {
+  if (purpose === OWNER_CLAIM_PURPOSE) {
+    await sendOwnerClaimOtpEmail(email, code, storeName);
+    return;
+  }
+  await sendSignupOtpEmail(email, code, storeName);
+}
 
 const resetPasswordSchema = z.object({
   email: z.string().trim().email(),
@@ -205,7 +226,14 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         // login alone; the email moves to this new owner account only after the code sent to
         // the inbox is confirmed.
         const claimCode = await startOwnerEmailClaim(client, { email, passwordHash, displayName });
-        return { userId: null, email, code: claimCode.code, storeName: displayName };
+        return {
+          userId: null,
+          email,
+          code: claimCode.code,
+          flowToken: claimCode.flowToken,
+          purpose: OWNER_CLAIM_PURPOSE as typeof OWNER_CLAIM_PURPOSE,
+          storeName: displayName,
+        };
       }
       await discardOwnerEmailClaim(client, email);
 
@@ -295,11 +323,13 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
         userId,
         email,
         code: code.code,
+        flowToken: code.flowToken,
+        purpose: 'signup' as const,
         storeName: (profileResult.rows[0]?.display_name as string | null) ?? displayName,
       };
     });
 
-    await sendSignupOtpEmail(result.email, result.code, result.storeName);
+    await sendVerificationCodeEmail(result.purpose, result.email, result.code, result.storeName);
 
     // Track referral registration if referral code exists
     const referralCode = req.cookies?.kpos_ref || req.query?.ref as string;
@@ -310,6 +340,7 @@ router.post('/api/auth/register', authEmailRateLimiter, async (req, res, next) =
     res.status(201).json({
       success: true,
       needsVerification: true,
+      verificationToken: result.flowToken,
       message: 'Akun berhasil dibuat. Cek email untuk kode verifikasi.',
     });
   } catch (error) {
@@ -327,7 +358,12 @@ router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, r
         const pendingClaim = await findPendingOwnerEmailClaim(client, email);
         if (pendingClaim) {
           const claimCode = await reissueOwnerEmailClaimCode(client, email);
-          return { code: claimCode.code, storeName: pendingClaim.display_name };
+          return {
+            code: claimCode.code,
+            flowToken: claimCode.flowToken,
+            purpose: OWNER_CLAIM_PURPOSE as typeof OWNER_CLAIM_PURPOSE,
+            storeName: pendingClaim.display_name,
+          };
         }
       }
 
@@ -364,12 +400,14 @@ router.post('/api/auth/verification/resend', authEmailRateLimiter, async (req, r
       const code = await createEmailCode(client, email, 'signup');
       return {
         code: code.code,
+        flowToken: code.flowToken,
+        purpose: 'signup' as const,
         storeName: (row.display_name as string | null) ?? email.split('@')[0],
       };
     });
 
-    await sendSignupOtpEmail(email, result.code, result.storeName);
-    res.json({ success: true, message: 'Kode verifikasi baru sudah dikirim.' });
+    await sendVerificationCodeEmail(result.purpose, email, result.code, result.storeName);
+    res.json({ success: true, verificationToken: result.flowToken, message: 'Kode verifikasi baru sudah dikirim.' });
   } catch (error) {
     next(error);
   }
@@ -380,25 +418,31 @@ router.post('/api/auth/verification/confirm', authVerifyRateLimiter, async (req,
     const payload = verifyEmailSchema.parse(req.body);
     const email = normalizeEmail(payload.email);
 
+    // A code only counts on the screen that asked for it (flow token), and the login screen
+    // only takes the login code. An owner sign-up code requested by someone else for this
+    // email can therefore never be confirmed from a cashier's login code screen.
+    const allowedPurposes = payload.intent === 'login' ? ['signup'] : ['signup', OWNER_CLAIM_PURPOSE];
+
     const verified = await withTransaction(async (client) => {
       const codeResult = await client.query(
         `
           select id, purpose
           from public.email_verification_codes
           where email = $1
-            and purpose in ('signup', $3)
+            and purpose = any($3::text[])
             and code = $2
+            and flow_token_hash = $4
             and consumed_at is null
             and expires_at > now()
           order by created_at desc
           limit 1
           for update
         `,
-        [email, payload.code, OWNER_CLAIM_PURPOSE],
+        [email, payload.code, allowedPurposes, hashEmailCodeFlowToken(payload.flowToken)],
       );
 
       if (!codeResult.rows[0]) {
-        throw new ApiError(400, 'Kode verifikasi tidak valid atau sudah kedaluwarsa.');
+        throw new ApiError(400, CODE_INVALID_MESSAGE);
       }
 
       if (codeResult.rows[0].purpose === OWNER_CLAIM_PURPOSE) {
@@ -538,7 +582,11 @@ async function handleLogin(req: Request, res: any, next: any) {
         throw new ApiError(401, 'Email atau password salah.');
       }
 
-      if (!credential.email_verified_at) {
+      // A cashier login created by an owner works right away, unverified. That does not hold
+      // the email hostage: the real inbox owner can still sign up and take the email over by
+      // confirming a code sent to it (lib/ownerEmailClaim.ts). Owner accounts must verify first.
+      // Compared strictly: normalizeUserRole falls back to 'cashier' for unknown roles.
+      if (!credential.email_verified_at && credential.role !== 'cashier') {
         throw new ApiError(403, 'email_not_confirmed');
       }
 

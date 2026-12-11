@@ -19,7 +19,7 @@ vi.mock('../../core', async () => {
 
 vi.mock('bcryptjs', () => ({ default: { hash: vi.fn(async () => 'hashed') } }));
 
-import storesRouter, { CASHIER_EMAIL_TAKEN_MESSAGE } from '../stores';
+import storesRouter, { CASHIER_EMAIL_TAKEN_MESSAGE, CASHIER_LOGIN_MISSING_MESSAGE } from '../stores';
 import { STORE_LOGO_INVALID_MESSAGE } from '../../lib/storeLogo';
 
 const OWNER = '22222222-2222-4222-8222-222222222222';
@@ -40,6 +40,7 @@ function mockDb(plan: Record<string, unknown>, existingStores: number) {
     if (sql.includes('count(*)::int as total from public.stores')) return { rows: [{ total: existingStores }] };
     if (sql.includes('insert into public.stores')) return { rows: [{ id: 'new-store', owner_id: OWNER, store_name: 'Kedai Baru' }] };
     if (sql.includes('from public.stores s')) return { rows: [{ id: STORE }] }; // assertStoreOwned
+    if (sql.includes('select user_id from public.app_auth_credentials where user_id = $1')) return { rows: [{ user_id: 'cashier-1' }] };
     if (sql.includes('from public.cashier_outlet_assignments a')) {
       return { rows: [{ id: 'cashier-1', email: 'kasir@kedai.id', role: 'cashier', account_status: 'active', store_id: STORE }] };
     }
@@ -136,11 +137,11 @@ describe('POST /api/cashiers plan limit', () => {
 describe('POST /api/cashiers email ownership', () => {
   beforeEach(() => client.query.mockReset());
 
-  it('creates the cashier login unverified, so the cashier has to confirm the email first', async () => {
+  it('creates the cashier login unverified and asks for no email code before the first login', async () => {
     mockDb(PLANS.signature, 1);
     const { res, error } = await run('post', '/api/cashiers', cashierBody);
     expect(error).toBeUndefined();
-    expect(res.body).toMatchObject({ needsEmailVerification: true });
+    expect(res.body).not.toHaveProperty('needsEmailVerification');
     const insert = client.query.mock.calls.find(([sql]) => String(sql).includes('insert into public.app_auth_credentials'));
     expect(String(insert?.[0])).toMatch(/values \(\$1, \$2, \$3, null, now\(\)\)/);
     expect(String(insert?.[0])).not.toMatch(/\$3, now\(\)/);
@@ -160,7 +161,7 @@ describe('POST /api/cashiers email ownership', () => {
     expect(client.query.mock.calls.some(([sql]) => String(sql).includes('insert into public.app_auth_credentials'))).toBe(false);
   });
 
-  it('asks for a new verification when the owner changes a cashier email', async () => {
+  it('keeps a changed cashier email unverified, so its inbox owner can still take it over', async () => {
     const CASHIER = '33333333-3333-4333-8333-333333333333';
     mockDb(PLANS.signature, 1);
     const { error } = await run('patch', '/api/cashiers/:cashierId', { email: 'kasir-baru@kedai.id' }, { cashierId: CASHIER });
@@ -193,5 +194,37 @@ describe('PATCH /api/stores logo', () => {
     expect(error).toBeUndefined();
     const update = client.query.mock.calls.find(([sql]) => String(sql).includes('update public.stores'));
     expect(update?.[1]?.[0]).toBe('https://cdn.kedai.id/logo.png');
+  });
+
+});
+
+describe('PATCH /api/cashiers after an email takeover', () => {
+  beforeEach(() => client.query.mockReset());
+
+  it('gives a cashier whose email was taken over a new login only with a new email and password', async () => {
+    const CASHIER = '33333333-3333-4333-8333-333333333333';
+    mockDb(PLANS.signature, 1);
+    const base = client.query.getMockImplementation()!;
+    client.query.mockImplementation(async (sql: string, params?: unknown[]) => (
+      String(sql).includes('where user_id = $1 limit 1') ? { rows: [] } : base(sql, params)
+    ));
+
+    const reactivate = await run('patch', '/api/cashiers/:cashierId', { status: 'active' }, { cashierId: CASHIER });
+    expect(reactivate.error).toMatchObject({ status: 400, message: CASHIER_LOGIN_MISSING_MESSAGE });
+
+    const emailOnly = await run('patch', '/api/cashiers/:cashierId', { email: 'kasir-baru@kedai.id' }, { cashierId: CASHIER });
+    expect(emailOnly.error).toMatchObject({ status: 400, message: CASHIER_LOGIN_MISSING_MESSAGE });
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes('insert into public.app_auth_credentials'))).toBe(false);
+
+    const restored = await run(
+      'patch',
+      '/api/cashiers/:cashierId',
+      { email: 'kasir-baru@kedai.id', password: 'password-kasir-2', status: 'active' },
+      { cashierId: CASHIER },
+    );
+    expect(restored.error).toBeUndefined();
+    const insert = client.query.mock.calls.find(([sql]) => String(sql).includes('insert into public.app_auth_credentials'));
+    expect(String(insert?.[0])).toContain('null, now()');
+    expect(insert?.[1]).toEqual([CASHIER, 'kasir-baru@kedai.id', 'hashed']);
   });
 });

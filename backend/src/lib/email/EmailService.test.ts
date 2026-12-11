@@ -42,6 +42,25 @@ describe('EmailService', () => {
     expect(body.tags).toContainEqual({ name: 'category', value: 'signup_otp' });
   });
 
+  it('words the owner sign-up code apart from the login code email', async () => {
+    const calls = stubFetch();
+    await EmailService.sendSignupOtp({ to: 'kasir@kedai.id', code: '111111', storeName: 'Rina', ttlMinutes: 10 });
+    await EmailService.sendOwnerClaimOtp({ to: 'kasir@kedai.id', code: '222222', storeName: '<b>Kedai</b>', ttlMinutes: 10 });
+    const login = calls[0].body as { subject: string; html: string };
+    const claim = calls[1].body as { subject: string; html: string; text: string; tags: { name: string; value: string }[] };
+    expect(claim.subject).not.toBe(login.subject);
+    expect(claim.subject).toBe('Kode pendaftaran pemilik kedai KaffePOS');
+    expect(claim.subject).not.toContain('222222');
+    expect(claim.html).toContain('222222');
+    expect(claim.html).toContain('pemilik kedai');
+    expect(claim.html).toContain('tidak bisa dipakai di layar login kasir');
+    expect(claim.html).not.toContain('<b>Kedai</b>');
+    expect(claim.tags).toContainEqual({ name: 'category', value: 'owner_claim_otp' });
+    for (const copy of [claim.subject, claim.text]) {
+      expect(copy).not.toMatch(/[!—]/);
+    }
+  });
+
   it('escapes the lockout timestamp and tags the account-lockout email', async () => {
     const calls = stubFetch();
     await EmailService.sendAccountLockout({ to: 'owner@example.com', lockedUntil: new Date('2026-06-22T10:00:00Z') });

@@ -2,6 +2,7 @@
  * Email sending, templates, and OTP/reset code management.
  * Extracted from monolith index.ts — exact same logic.
  */
+import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { env } from './env';
 import { generateOtpCode, addMinutes } from './helpers';
@@ -16,9 +17,21 @@ export async function sendEmail(payload: { to: string; subject: string; html: st
 
 // ── Email code ─────────────────────────────────────────────────
 
-export async function createEmailCode(client: PoolClient, email: string, purpose: 'signup' | 'reset_password' | 'owner_claim') {
+export type EmailCodePurpose = 'signup' | 'reset_password' | 'owner_claim';
+
+export function hashEmailCodeFlowToken(token: string) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+/**
+ * Stores a new 6-digit code. Each code is bound to the flow that asked for it: the caller gets
+ * an opaque flowToken (only its hash is stored) and confirming the code needs that token back.
+ * A code typed into a different screen or browser than the one that requested it is refused.
+ */
+export async function createEmailCode(client: PoolClient, email: string, purpose: EmailCodePurpose) {
   const code = generateOtpCode();
   const expiresAt = addMinutes(new Date(), env.EMAIL_CODE_TTL_MINUTES).toISOString();
+  const flowToken = randomBytes(32).toString('base64url');
 
   await client.query(
     `
@@ -26,13 +39,14 @@ export async function createEmailCode(client: PoolClient, email: string, purpose
         email,
         purpose,
         code,
-        expires_at
-      ) values ($1, $2, $3, $4)
+        expires_at,
+        flow_token_hash
+      ) values ($1, $2, $3, $4, $5)
     `,
-    [email, purpose, code, expiresAt],
+    [email, purpose, code, expiresAt, hashEmailCodeFlowToken(flowToken)],
   );
 
-  return { code, expiresAt };
+  return { code, expiresAt, flowToken };
 }
 
 export function getResetLink(email: string, token: string) {
@@ -43,6 +57,11 @@ export function getResetLink(email: string, token: string) {
 
 export async function sendSignupOtpEmail(email: string, code: string, storeName: string) {
   await EmailService.sendSignupOtp({ to: email, code, storeName, ttlMinutes: env.EMAIL_CODE_TTL_MINUTES });
+}
+
+/** The owner sign-up code for an email that a cashier login uses. Worded apart from the login code. */
+export async function sendOwnerClaimOtpEmail(email: string, code: string, storeName: string) {
+  await EmailService.sendOwnerClaimOtp({ to: email, code, storeName, ttlMinutes: env.EMAIL_CODE_TTL_MINUTES });
 }
 
 export async function sendPasswordResetEmail(email: string, resetLink: string) {
