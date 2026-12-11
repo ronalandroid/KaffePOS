@@ -3,7 +3,7 @@
  * Extracted from monolith index.ts.
  */
 import { env } from './env';
-import { ApiError } from './errors';
+import { ApiError, log } from './errors';
 import type { PoolClient } from './db';
 import { syncProfileSubscriptionState, insertNotification } from './helpers';
 
@@ -104,7 +104,14 @@ export function isCommercialPaymentReady() {
 }
 
 import { z } from 'zod';
-import { buildSubscriptionBillingQuote, type SubscriptionPlanId, type BillingCycle, type SubscriptionPaymentMethodId } from '../lib/subscriptionBilling';
+import {
+  buildSubscriptionBillingQuote,
+  isOncePerUserVoucher,
+  normalizeSubscriptionVoucherCode,
+  type SubscriptionPlanId,
+  type BillingCycle,
+  type SubscriptionPaymentMethodId,
+} from '../lib/subscriptionBilling';
 
 export const subscriptionPaymentMethodSchema = z.enum(['qris', 'bca_va', 'mandiri_bill', 'bni_va', 'bri_va']);
 export const subscriptionPaymentRequestSchema = z.object({
@@ -174,6 +181,187 @@ export async function buildSubscriptionQuoteForUser(
   return buildSubscriptionQuoteOrThrow({ ...payload, hasPaidBefore });
 }
 
+/** Session columns returned to the app when a checkout reuses or creates a payment session. */
+export const SUBSCRIPTION_SESSION_COLUMNS = `
+  id, plan, billing_cycle, amount, currency_code, midtrans_order_id, redirect_url, payment_type,
+  transaction_status, expires_at, paid_at, settled_at, created_at, updated_at, provider,
+  provider_reference, merchant_order_id, payment_url, va_number, qr_string, payment_method,
+  provider_status, internal_status
+`;
+
+/**
+ * Run inside the checkout transaction, before creating a new payment with the gateway.
+ *
+ * One open checkout per user, plan and billing cycle: an unexpired pending session with the same
+ * amount and voucher is returned for reuse (the Mayar link lets the buyer pick any method, so the
+ * chosen method does not matter). Older pending sessions for that plan and cycle with a different
+ * amount or voucher are marked superseded so the app shows only the new one. A once-per-user
+ * voucher (NGOPIHEMAT) is refused while another session using it is still open, or once it has
+ * been redeemed or paid.
+ */
+export async function prepareSubscriptionCheckout(
+  client: Pick<PoolClient, 'query'>,
+  input: { userId: string; plan: string; billingCycle: string; amount: number; voucherCode?: string | null },
+): Promise<Record<string, unknown> | null> {
+  const voucherCode = normalizeSubscriptionVoucherCode(input.voucherCode) ?? '';
+  await client.query(
+    `select pg_advisory_xact_lock(hashtextextended('subscription-checkout:' || $1::text, 0))`,
+    [input.userId],
+  );
+
+  const pending = await client.query(
+    `
+      select ${SUBSCRIPTION_SESSION_COLUMNS}, coalesce(metadata->>'voucherCode', '') as voucher_code
+      from public.subscription_payment_sessions
+      where user_id = $1
+        and plan = $2
+        and billing_cycle = $3
+        and subscription_id is null
+        and coalesce(internal_status, transaction_status) in ('pending', 'unknown')
+        and (expires_at is null or expires_at > now())
+      order by created_at desc
+    `,
+    [input.userId, input.plan, input.billingCycle],
+  );
+
+  const reusable = pending.rows.find(
+    (row) => Math.round(Number(row.amount ?? 0)) === Math.round(input.amount) && String(row.voucher_code ?? '') === voucherCode,
+  );
+  if (reusable) {
+    const { voucher_code: _voucherCode, ...session } = reusable;
+    return session;
+  }
+
+  if (pending.rows.length > 0) {
+    // Local status only: if the buyer still pays an old link, the webhook settles it as usual and
+    // activatePaidSubscription adds that period too, so no payment is lost.
+    await client.query(
+      `
+        update public.subscription_payment_sessions
+        set
+          internal_status = 'cancelled',
+          transaction_status = 'superseded',
+          metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('supersededAt', now()),
+          updated_at = now()
+        where id = any($1::uuid[])
+          and subscription_id is null
+      `,
+      [pending.rows.map((row) => row.id)],
+    );
+  }
+
+  if (voucherCode && isOncePerUserVoucher(voucherCode)) {
+    const used = await client.query(
+      `
+        select 1
+        from public.subscription_voucher_redemptions
+        where user_id = $1 and voucher_code = $2 and status = 'redeemed'
+        union all
+        select 1
+        from public.subscription_payment_sessions
+        where user_id = $1
+          and coalesce(metadata->>'voucherCode', '') = $2
+          and (subscription_id is not null or coalesce(internal_status, transaction_status) in ('paid', 'settlement'))
+        limit 1
+      `,
+      [input.userId, voucherCode],
+    );
+    if (used.rows.length > 0) {
+      throw new ApiError(400, `Voucher ${voucherCode} sudah pernah kamu pakai. Hapus kodenya untuk lanjut bayar.`);
+    }
+
+    const open = await client.query(
+      `
+        select 1
+        from public.subscription_payment_sessions
+        where user_id = $1
+          and coalesce(metadata->>'voucherCode', '') = $2
+          and subscription_id is null
+          and coalesce(internal_status, transaction_status) in ('pending', 'unknown')
+          and (expires_at is null or expires_at > now())
+        limit 1
+      `,
+      [input.userId, voucherCode],
+    );
+    if (open.rows.length > 0) {
+      throw new ApiError(
+        409,
+        `Voucher ${voucherCode} sedang dipakai di pembayaran lain yang belum selesai. Selesaikan pembayaran itu atau tunggu sampai kedaluwarsa, lalu coba lagi.`,
+      );
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Records the voucher a paid session used. Called by activatePaidSubscription under the per-user
+ * activation lock, before this payment is written to payment_history, so the eligibility recheck
+ * only sees earlier payments. A once-per-user voucher that is no longer eligible (the user paid or
+ * redeemed it in the meantime) is recorded as 'ineligible' for admin review; the payment itself is
+ * still honoured because the money was received.
+ */
+async function recordSessionVoucherRedemption(
+  client: Pick<PoolClient, 'query'>,
+  input: { userId: string; sessionId: string; paymentRef: string },
+) {
+  const sessionResult = await client.query(
+    `
+      select coalesce(metadata->>'voucherCode', '') as voucher_code,
+        coalesce(metadata->'quote'->>'discount', '0') as discount
+      from public.subscription_payment_sessions
+      where id = $1 and user_id = $2
+      limit 1
+    `,
+    [input.sessionId, input.userId],
+  );
+  const voucherCode = normalizeSubscriptionVoucherCode(String(sessionResult.rows[0]?.voucher_code ?? ''));
+  if (!voucherCode) return null;
+
+  const oncePerUser = isOncePerUserVoucher(voucherCode);
+  let status: 'redeemed' | 'ineligible' = 'redeemed';
+  if (oncePerUser) {
+    const earlier = await client.query(
+      `
+        select 1
+        from public.subscription_voucher_redemptions
+        where user_id = $1
+          and voucher_code = $2
+          and status = 'redeemed'
+          and payment_session_id is distinct from $3::uuid
+        union all
+        select 1
+        from public.payment_history
+        where user_id = $1
+          and status = 'success'
+          and amount > 0
+          and payment_ref is distinct from $4
+        limit 1
+      `,
+      [input.userId, voucherCode, input.sessionId, input.paymentRef],
+    );
+    if (earlier.rows.length > 0) {
+      status = 'ineligible';
+      log('warn', 'subscription_voucher.ineligible_at_settlement', {
+        userId: input.userId,
+        sessionId: input.sessionId,
+        voucherCode,
+      });
+    }
+  }
+
+  const discount = Math.max(0, Math.round(Number(sessionResult.rows[0]?.discount ?? 0)) || 0);
+  await client.query(
+    `
+      insert into public.subscription_voucher_redemptions (
+        user_id, voucher_code, payment_session_id, payment_ref, discount_amount, once_per_user, status
+      ) values ($1, $2, $3, $4, $5, $6, $7)
+      on conflict do nothing
+    `,
+    [input.userId, voucherCode, input.sessionId, input.paymentRef, discount, oncePerUser, status],
+  );
+  return status;
+}
 
 export async function activatePaidSubscription(client: PoolClient, payload: {
   userId: string;
@@ -286,6 +474,14 @@ export async function activatePaidSubscription(client: PoolClient, payload: {
 
   const sessionAlreadyActivated = Boolean(sessionSubscriptionResult.rows[0]);
   let subscription = sessionSubscriptionResult.rows[0] ?? existingSubscription.rows[0];
+
+  if (!subscription && payload.sessionId) {
+    await recordSessionVoucherRedemption(client, {
+      userId: payload.userId,
+      sessionId: payload.sessionId,
+      paymentRef: payload.paymentRef,
+    });
+  }
 
   if (!subscription) {
     // Renewing the same plan early (or paying a second session for it) must not throw away the

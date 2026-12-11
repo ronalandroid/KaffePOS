@@ -118,6 +118,16 @@ function normalizeVoucherCode(code?: string | null) {
   return code?.trim().toUpperCase() || null;
 }
 
+export function normalizeSubscriptionVoucherCode(code?: string | null) {
+  return normalizeVoucherCode(code);
+}
+
+/** True for vouchers a user may redeem only once, on their first paid subscription (NGOPIHEMAT). */
+export function isOncePerUserVoucher(code?: string | null) {
+  const normalized = normalizeVoucherCode(code);
+  return Boolean(normalized && SUBSCRIPTION_VOUCHERS.find((item) => item.code === normalized)?.firstPaidOnly);
+}
+
 export function getSubscriptionPaymentMethod(methodId: SubscriptionPaymentMethodId) {
   return SUBSCRIPTION_PAYMENT_METHODS[methodId];
 }

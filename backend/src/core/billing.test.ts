@@ -16,6 +16,7 @@ class BillingClientStub {
   readonly subscriptions: Record<string, unknown>[] = [];
   readonly paymentHistory: Record<string, unknown>[] = [];
   readonly notifications: Record<string, unknown>[] = [];
+  readonly redemptions: Record<string, unknown>[] = [];
   cancelledActiveSubscriptions = 0;
 
   constructor() {
@@ -69,6 +70,30 @@ class BillingClientStub {
 
     if (normalizedSql.includes('from public.profiles') && normalizedSql.includes('where id = $1')) {
       return { rows: params[0] === this.profile.id ? [this.profile] : [] };
+    }
+
+    if (normalizedSql.includes("as voucher_code") && normalizedSql.includes('from public.subscription_payment_sessions where id = $1')) {
+      const session = this.sessions.get(String(params[0]));
+      const metadata = (session?.metadata ?? {}) as Record<string, unknown>;
+      const quote = (metadata.quote ?? {}) as Record<string, unknown>;
+      return { rows: session ? [{ voucher_code: metadata.voucherCode ?? '', discount: String(quote.discount ?? 0) }] : [] };
+    }
+
+    if (normalizedSql.startsWith('select 1 from public.subscription_voucher_redemptions')) {
+      const [userId, code, sessionId, paymentRef] = params;
+      const redeemed = this.redemptions.some((row) =>
+        row.user_id === userId && row.voucher_code === code && row.status === 'redeemed' && row.payment_session_id !== sessionId);
+      const paid = this.paymentHistory.some((row) =>
+        row.user_id === userId && row.status === 'success' && Number(row.amount) > 0 && row.payment_ref !== paymentRef);
+      return { rows: redeemed || paid ? [{ '?column?': 1 }] : [] };
+    }
+
+    if (normalizedSql.startsWith('insert into public.subscription_voucher_redemptions')) {
+      const [userId, code, sessionId, paymentRef, discount, oncePerUser, status] = params;
+      if (!this.redemptions.some((row) => row.payment_session_id === sessionId)) {
+        this.redemptions.push({ user_id: userId, voucher_code: code, payment_session_id: sessionId, payment_ref: paymentRef, discount_amount: discount, once_per_user: oncePerUser, status });
+      }
+      return { rows: [] };
     }
 
     if (normalizedSql.includes('from public.subscription_payment_sessions ps join public.subscriptions s')) {
@@ -392,6 +417,66 @@ describe('activatePaidSubscription locking and admin start date', () => {
 
     const paid = client.subscriptions.find((row) => row.payment_ref === 'FIRST-PAID');
     expect(Math.round((new Date(String(paid?.expires_at)).getTime() - before) / DAY)).toBe(30);
+  });
+});
+
+describe('voucher redemption at settlement', () => {
+  function voucherSession(client: BillingClientStub, id: string, voucherCode: string, discount = 10000) {
+    client.sessions.set(id, {
+      id, user_id: 'user-1', subscription_id: null,
+      metadata: { voucherCode, quote: { discount } },
+    });
+  }
+
+  it('records NGOPIHEMAT as redeemed when the first paid session settles', async () => {
+    const client = new BillingClientStub();
+    voucherSession(client, 'session-v1', 'NGOPIHEMAT');
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({
+      sessionId: 'session-v1', paymentRef: 'NGOPI-1', paymentAmount: 39000,
+    }));
+
+    expect(client.redemptions).toEqual([
+      expect.objectContaining({ voucher_code: 'NGOPIHEMAT', payment_session_id: 'session-v1', status: 'redeemed', once_per_user: true, discount_amount: 10000 }),
+    ]);
+  });
+
+  it('marks a second NGOPIHEMAT payment ineligible at settlement but still activates it', async () => {
+    const client = new BillingClientStub();
+    voucherSession(client, 'session-v1', 'NGOPIHEMAT');
+    voucherSession(client, 'session-v2', 'NGOPIHEMAT');
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ sessionId: 'session-v1', paymentRef: 'NGOPI-1', paymentAmount: 39000 }));
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ sessionId: 'session-v2', paymentRef: 'NGOPI-2', paymentAmount: 39000 }));
+
+    expect(client.redemptions.map((row) => [row.payment_session_id, row.status])).toEqual([
+      ['session-v1', 'redeemed'],
+      ['session-v2', 'ineligible'],
+    ]);
+    expect(client.paymentHistory).toHaveLength(2);
+    expect(client.sessions.get('session-v2')?.subscription_id).toBeTruthy();
+  });
+
+  it('rechecks eligibility against an earlier paid payment and ignores a duplicate delivery', async () => {
+    const client = new BillingClientStub();
+    voucherSession(client, 'session-v1', 'NGOPIHEMAT');
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload());
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ sessionId: 'session-v1', paymentRef: 'NGOPI-1' }));
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ sessionId: 'session-v1', paymentRef: 'NGOPI-1-replay' }));
+
+    // The first payment (no voucher) was paid, so NGOPIHEMAT is no longer eligible; the replay adds nothing.
+    expect(client.redemptions).toEqual([expect.objectContaining({ payment_session_id: 'session-v1', status: 'ineligible' })]);
+  });
+
+  it('records a reusable voucher such as SIGNATURE10 as redeemed even on a renewal', async () => {
+    const client = new BillingClientStub();
+    voucherSession(client, 'session-sig', 'SIGNATURE10', 12900);
+
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ paymentRef: 'FIRST' }));
+    await activatePaidSubscription(client as unknown as PoolClient, createPayload({ plan: 'signature', sessionId: 'session-sig', paymentRef: 'SIG-1' }));
+
+    expect(client.redemptions).toEqual([expect.objectContaining({ voucher_code: 'SIGNATURE10', status: 'redeemed', once_per_user: false })]);
   });
 });
 
