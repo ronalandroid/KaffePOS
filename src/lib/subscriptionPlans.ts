@@ -29,7 +29,7 @@ export const INSTAGRAM_ADMIN_URL = 'https://instagram.com/kaffepos';
 export const RENEWAL_URL = 'https://kaffepos.my.id/perpanjang';
 export const TRIAL_DAYS = 14;
 export const TRIAL_GRACE_DAYS = 3;
-export const TRIAL_MESSAGE = 'Gratis 14 hari dengan semua fitur Signature. Setelah itu otomatis Rp49.000/bulan.';
+export const TRIAL_MESSAGE = 'Gratis 14 hari dengan semua fitur Signature. Setelah itu akun kembali ke Secangkir gratis sampai kamu memilih paket berbayar.';
 export const PRICING_MAIN_HEADLINE = 'Coba KaffePOS gratis 14 hari dengan semua fitur';
 export const PRICING_SUB_HEADLINE = 'Pakai misi tim, analisis penjualan, dan Kopi Passport selama 14 hari tanpa bayar. Setelah itu mulai Rp49.000/bulan.';
 export const SIGNATURE_TAGLINE = 'Misi dan peringkat tim, analisis penjualan, Kopi Passport lengkap, dan multi kasir.';
@@ -54,7 +54,7 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanDefi
       'Misi harian, badge, dan peringkat tim',
       'Kopi Passport lengkap',
       'Analisis penjualan dan pusat notifikasi',
-      'Otomatis menjadi Kopi Susu Rp49.000/bulan setelah trial',
+      'Kembali ke Secangkir gratis setelah trial, tanpa tagihan otomatis',
     ],
   },
   kopi_susu: {

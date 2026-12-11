@@ -116,9 +116,6 @@ export const subscriptionPaymentRequestSchema = z.object({
 
 export const SECANGKIR_TRIAL_DAYS = 14;
 export const SECANGKIR_TRIAL_GRACE_DAYS = 3;
-export const DEFAULT_TRIAL_CONVERSION_PLAN = 'kopi_susu' as const;
-export const DEFAULT_TRIAL_CONVERSION_CYCLE = 'monthly' as const;
-export const DEFAULT_TRIAL_CONVERSION_AMOUNT = 49000;
 
 export function calculateExpiryDate(billingCycle: 'free' | 'lifetime' | 'monthly' | 'quarterly' | 'semiannual' | 'yearly') {
   // 'lifetime' is the beli-putus (one-time purchase) cycle: no expiry, permanent access.
@@ -454,7 +451,7 @@ export async function activateSecangkirTrial(client: PoolClient, payload: {
       payload.storeId ?? null,
       activatedAt,
       trialEndsAt.toISOString(),
-      'Gratis 14 Hari • Full Akses Signature • Otomatis Rp49.000/bulan setelah trial berakhir',
+      'Gratis 14 Hari • Full Akses Signature • Kembali ke Secangkir gratis setelah trial berakhir',
       `TRIAL-SECANGKIR-${payload.userId.slice(0, 8)}-${Date.now()}`,
       graceEndsAt.toISOString(),
     ],
@@ -465,7 +462,7 @@ export async function activateSecangkirTrial(client: PoolClient, payload: {
     client,
     payload.userId,
     'Trial Signature aktif',
-    'Gratis 14 hari full akses Signature sudah aktif. Setelah trial berakhir, akun otomatis masuk Kopi Susu Rp49.000/bulan.',
+    'Gratis 14 hari full akses Signature sudah aktif. Setelah trial berakhir, akun kembali ke paket Secangkir gratis sampai kamu memilih paket berbayar.',
     'success',
     { plan: 'secangkir', accessPlan: 'signature', trialEndsAt: trialEndsAt.toISOString() },
   );
