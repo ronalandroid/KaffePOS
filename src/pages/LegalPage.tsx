@@ -68,13 +68,15 @@ const LEGAL_CONTENT: Record<LegalKind, LegalDocument> = {
         title: '3. Langganan dan pembayaran',
         paragraphs: [
           'Paket Kopi Susu dan Signature dibayar di muka untuk satu periode: 30, 90, 180, atau 365 hari. Pembayaran diproses oleh Mayar lewat QRIS atau virtual account bank. Paket aktif setelah Mayar mengonfirmasi pembayaran kamu.',
-          'Masa aktif dihitung sejak pembayaran dikonfirmasi. Kalau kamu membayar paket baru saat paket lama masih aktif, paket lama langsung berhenti dan sisa masa aktifnya tidak ditambahkan ke paket baru.',
+          'Masa aktif dihitung sejak pembayaran dikonfirmasi. Kalau kamu memperpanjang paket yang sama sebelum masa aktifnya habis, periode baru dimulai setelah periode lama selesai, jadi sisa hari kamu tidak hilang.',
+          'Saat ini, kalau kamu pindah ke paket lain saat paket lama masih aktif, paket lama langsung berhenti dan sisa masa aktifnya tidak dipindahkan ke paket baru.',
         ],
       },
       {
         title: '4. Perpanjangan dan berhenti berlangganan',
         paragraphs: [
-          'KaffePOS tidak menarik pembayaran secara otomatis. Kami tidak menyimpan data kartu atau rekening kamu, jadi tidak ada uang yang terpotong sendiri di akhir periode, termasuk saat masa trial 14 hari selesai.',
+          'Akun baru mendapat trial 14 hari dengan akses fitur Signature. Saat trial selesai, akun kembali ke paket Secangkir gratis. Tidak ada paket berbayar yang aktif sendiri dan tidak ada tagihan yang dibuat.',
+          'KaffePOS tidak menarik pembayaran secara otomatis. Kami tidak menyimpan data kartu atau rekening kamu, jadi tidak ada uang yang terpotong sendiri di akhir periode trial maupun periode berbayar.',
           'Untuk memperpanjang, kamu membayar lagi dari menu Pengaturan, bagian Billing dan Langganan. Kalau masa aktif paket berbayar habis dan kamu belum membayar lagi, akun kembali ke paket Secangkir.',
           'Untuk berhenti berlangganan, cukup jangan bayar periode berikutnya. Paket tetap aktif sampai akhir periode yang sudah kamu bayar.',
         ],
@@ -82,8 +84,10 @@ const LEGAL_CONTENT: Record<LegalKind, LegalDocument> = {
       {
         title: '5. Pengembalian dana',
         paragraphs: [
-          'Pembayaran untuk periode yang sudah berjalan tidak dikembalikan, termasuk sisa masa aktif saat kamu berhenti di tengah periode.',
-          `Kalau kamu terkena tagihan ganda, atau sudah membayar tapi paket tidak aktif, kirim bukti pembayaran ke ${SUPPORT_EMAIL}. Kami cek transaksinya di Mayar, lalu mengaktifkan paket kamu atau mengembalikan dana untuk pembayaran yang tidak terpakai.`,
+          // OWNER MUST DECIDE: the refund rules (including unused days) are not set yet. Do not
+          // state a refund or no-refund rule here until the owner decides it.
+          'Aturan pengembalian dana belum ditetapkan. Sampai aturannya dimuat di halaman ini, setiap permintaan pengembalian dana kami tinjau satu per satu.',
+          `Kalau kamu terkena tagihan ganda, atau sudah membayar tapi paket tidak aktif, kirim bukti pembayaran ke ${SUPPORT_EMAIL}. Kami cek transaksinya di Mayar, lalu mengaktifkan paket kamu atau membahas pengembalian dananya lewat email.`,
         ],
       },
       {

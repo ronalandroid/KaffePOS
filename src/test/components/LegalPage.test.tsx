@@ -13,13 +13,27 @@ function renderLegal(kind: 'terms' | 'privacy') {
 }
 
 describe('LegalPage', () => {
+  it('matches the merged billing behaviour: trial drops to Secangkir and nothing is charged', () => {
+    const { container } = renderLegal('terms');
+    const text = container.textContent ?? '';
+
+    expect(text).toMatch(/Saat trial selesai, akun kembali ke paket Secangkir gratis/);
+    expect(text).toMatch(/tidak ada tagihan yang dibuat/);
+    expect(text).not.toMatch(/otomatis masuk Kopi Susu|Billing otomatis|ditagih otomatis/i);
+    // Same-plan renewal extends from the current expiry (activatePaidSubscription).
+    expect(text).not.toMatch(/sisa masa aktifnya tidak ditambahkan ke paket baru/);
+    // Refund rules are an open owner decision: no invented refund or no-refund rule.
+    expect(text).not.toMatch(/tidak dikembalikan/);
+    expect(text).toMatch(/Aturan pengembalian dana belum ditetapkan/);
+  });
+
   it('states the refund, renewal, cancellation and governing law rules in the terms', () => {
     renderLegal('terms');
 
     expect(screen.getByRole('heading', { name: /Perpanjangan dan berhenti berlangganan/i })).toBeInTheDocument();
     expect(screen.getByText(/tidak menarik pembayaran secara otomatis/i)).toBeInTheDocument();
-    expect(screen.getByText(/akun kembali ke paket Secangkir/i)).toBeInTheDocument();
-    expect(screen.getByText(/sisa masa aktifnya tidak ditambahkan/i)).toBeInTheDocument();
+    expect(screen.getByText(/paket berbayar habis dan kamu belum membayar lagi, akun kembali ke paket Secangkir/i)).toBeInTheDocument();
+    expect(screen.getByText(/periode baru dimulai setelah periode lama selesai/i)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Pengembalian dana/i })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Hukum yang berlaku/i })).toBeInTheDocument();
     expect(screen.getByText(/tunduk pada hukum Republik Indonesia/i)).toBeInTheDocument();
