@@ -492,7 +492,7 @@ async function handleLogin(req: Request, res: any, next: any) {
         throw new ApiError(403, 'email_not_confirmed');
       }
 
-      await clearFailedLogin(email, req);
+      await clearFailedLogin(email, req, credential.user_id as string);
       if (!isDemo) {
         await revokeUserSessions(client, credential.user_id as string);
       }
