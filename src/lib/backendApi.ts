@@ -95,20 +95,26 @@ export const loginRequest = (payload: { email: string; password: string }) =>
   });
 
 export const registerRequest = (payload: { email: string; password: string; username: string }) =>
-  apiFetch<{ success: boolean; needsVerification: boolean; message: string }>('/api/auth/register', {
+  apiFetch<{ success: boolean; needsVerification: boolean; verificationToken?: string; message: string }>('/api/auth/register', {
     method: 'POST',
     auth: false,
     json: payload,
   });
 
 export const resendVerificationRequest = (payload: { email: string; intent?: 'register' | 'login' }) =>
-  apiFetch<{ success: boolean; message: string }>('/api/auth/verification/resend', {
+  apiFetch<{ success: boolean; verificationToken?: string; message: string }>('/api/auth/verification/resend', {
     method: 'POST',
     auth: false,
     json: payload,
   });
 
-export const verifyEmailCodeRequest = (payload: { email: string; code: string }) =>
+export const verifyEmailCodeRequest = (payload: {
+  email: string;
+  code: string;
+  /** Returned by register or resend; the code is only accepted together with it. */
+  flowToken: string;
+  intent?: 'register' | 'login';
+}) =>
   apiFetch<{ success: boolean; message: string }>('/api/auth/verification/confirm', {
     method: 'POST',
     auth: false,

@@ -1,5 +1,11 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  VERIFICATION_TOKEN_MISSING_MESSAGE,
+  clearVerificationFlowToken,
+  readVerificationFlowToken,
+  saveVerificationFlowToken,
+} from '@/lib/verificationFlow';
 import { ApiError, getAuthSession, getProfileMe, loginRequest, logoutRequest, registerRequest, resendVerificationRequest, resetPasswordRequest, forgotPasswordRequest, verifyEmailCodeRequest } from '@/lib/backendApi';
 import {
   clearExplicitSignOutMarker,
@@ -45,7 +51,7 @@ type AuthCtx = {
   resetPassword: (email: string) => Promise<{ error: string | null }>;
   updatePassword: (password: string) => Promise<{ error: string | null }>;
   resendVerification: (email: string, intent?: 'register' | 'login') => Promise<{ error: string | null }>;
-  verifyEmailCode: (email: string, code: string) => Promise<{ error: string | null }>;
+  verifyEmailCode: (email: string, code: string, intent?: 'register' | 'login') => Promise<{ error: string | null }>;
   refreshProfile: () => Promise<void>;
 };
 
@@ -304,6 +310,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
 
       const result = await registerRequest(parsed);
+      saveVerificationFlowToken(parsed.email, result.verificationToken);
       localStorage.setItem('kaffepos_registered_email', parsed.email);
       trackAnalyticsEvent('register', { method: 'email', needs_verification: result.needsVerification });
       void trackOpsEvent({
@@ -338,19 +345,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const resendVerification = useCallback(async (email: string, intent?: 'register' | 'login') => {
     try {
-      await resendVerificationRequest({ email: email.trim().toLowerCase(), ...(intent ? { intent } : {}) });
+      const result = await resendVerificationRequest({ email: email.trim().toLowerCase(), ...(intent ? { intent } : {}) });
+      saveVerificationFlowToken(email, result.verificationToken);
       return { error: null };
     } catch (error) {
       return { error: normalizeUserFacingError(error, 'Gagal mengirim ulang kode verifikasi.') };
     }
   }, []);
 
-  const verifyEmailCode = useCallback(async (email: string, code: string) => {
+  const verifyEmailCode = useCallback(async (email: string, code: string, intent?: 'register' | 'login') => {
+    const flowToken = readVerificationFlowToken(email);
+    if (!flowToken) {
+      return { error: VERIFICATION_TOKEN_MISSING_MESSAGE };
+    }
     try {
       await verifyEmailCodeRequest({
         email: email.trim().toLowerCase(),
         code: code.trim(),
+        flowToken,
+        ...(intent ? { intent } : {}),
       });
+      clearVerificationFlowToken();
       localStorage.removeItem('kaffepos_registered_email');
       return { error: null };
     } catch (error) {

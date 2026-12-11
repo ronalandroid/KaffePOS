@@ -199,6 +199,37 @@ class EmailServiceClass {
     });
   }
 
+  /**
+   * Sent when someone signs up as an owner with an email that a cashier login already uses.
+   * Kept apart from the login code email so a cashier does not type it into the login screen.
+   */
+  async sendOwnerClaimOtp(input: { to: string; code: string; storeName: string; ttlMinutes: number }) {
+    const subject = 'Kode pendaftaran pemilik kedai KaffePOS';
+    const storeName = escapeHtml(input.storeName);
+    const code = escapeHtml(input.code);
+    const html = this.template(subject, 'Ada pendaftaran akun pemilik kedai baru dengan email ini.', `
+      <p style="margin:0 0 12px;">Ada pendaftaran akun <strong>pemilik kedai</strong> baru dengan email ini, atas nama <strong>${storeName}</strong>.</p>
+      <p style="margin:0 0 18px;">Email ini sekarang juga dipakai untuk login kasir di sebuah kedai. Kalau kode di bawah dimasukkan di halaman pendaftaran, email pindah ke akun pemilik baru dan login kasir dengan email ini berhenti.</p>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px;padding:24px;text-align:center;margin-bottom:18px;">
+        <p style="margin:0;font-size:34px;font-weight:900;letter-spacing:8px;color:#0f172a;">${code}</p>
+      </div>
+      <p style="margin:0 0 12px;">Masukkan kode ini hanya di halaman pendaftaran yang kamu buka sendiri. Kode ini tidak bisa dipakai di layar login kasir. Jangan bagikan kode ini ke siapa pun.</p>
+      <p style="margin:0;color:#64748b;font-size:13px;">Kode berlaku ${input.ttlMinutes} menit. Kalau kamu tidak mendaftar, abaikan email ini. Login kasir kamu tetap berjalan.</p>
+    `);
+    return this.send({
+      to: input.to,
+      subject,
+      text: [
+        `Ada pendaftaran akun pemilik kedai KaffePOS baru dengan email ini, atas nama ${input.storeName}.`,
+        'Email ini juga dipakai untuk login kasir. Kalau kode dimasukkan di halaman pendaftaran, email pindah ke akun pemilik baru dan login kasir dengan email ini berhenti.',
+        `Kode pendaftaran pemilik: ${input.code}. Berlaku ${input.ttlMinutes} menit.`,
+        'Masukkan hanya di halaman pendaftaran yang kamu buka sendiri. Jangan bagikan ke siapa pun. Kalau kamu tidak mendaftar, abaikan email ini.',
+      ].join('\n'),
+      html,
+      tags: { category: 'owner_claim_otp' },
+    });
+  }
+
   async sendPasswordChanged(input: { to: string }) {
     const subject = 'Password KaffePOS Berhasil Diperbarui';
     const html = this.template(subject, 'Password akun KaffePOS Anda baru saja diganti.', `

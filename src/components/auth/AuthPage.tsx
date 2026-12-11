@@ -169,8 +169,8 @@ export default function AuthPage() {
     setErr('');
     setOk('');
     try {
-      // After a sign-up the code screen asks for the sign-up code; from the login form (for
-      // example a cashier's first login) it asks for the code of the existing login.
+      // After a sign-up the code screen asks for the sign-up code; from the login form (an
+      // owner account that was never verified) it asks for the code of the existing login.
       const result = await resendVerification(email.trim(), mode === 'register' ? 'register' : 'login');
       if (result.error) {
         setErr(result.error || 'Gagal mengirim ulang email verifikasi.');
@@ -202,7 +202,7 @@ export default function AuthPage() {
     setConfirming(true);
 
     try {
-      const result = await verifyEmailCode(email.trim(), verificationCode);
+      const result = await verifyEmailCode(email.trim(), verificationCode, mode === 'register' ? 'register' : 'login');
       if (result.error) {
         setErr(result.error);
         return;
@@ -223,7 +223,7 @@ export default function AuthPage() {
     } finally {
       setConfirming(false);
     }
-  }, [email, navigate, pass, signIn, verificationCode, verifyEmailCode, switchMode, redirectUrl]);
+  }, [email, mode, navigate, pass, signIn, verificationCode, verifyEmailCode, switchMode, redirectUrl]);
 
   const handleCancelVerification = useCallback(() => {
     setRegistered(false);

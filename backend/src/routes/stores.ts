@@ -41,6 +41,10 @@ router.use(demoStoreWriteGuard);
 export const CASHIER_EMAIL_TAKEN_MESSAGE =
   'Email ini sudah terdaftar di KaffePOS. Pakai email lain untuk akun kasir.';
 
+/** After the inbox owner took the email over (lib/ownerEmailClaim.ts) the cashier has no login. */
+export const CASHIER_LOGIN_MISSING_MESSAGE =
+  'Kasir ini belum punya login karena emailnya sudah dipakai pemiliknya. Isi email dan password baru, lalu simpan lagi.';
+
 /** Cashier logins are created without proof of email ownership, so never for an admin address. */
 export function assertCashierEmailAllowed(email: string) {
   if (adminEmails.has(email.trim().toLowerCase())) {
@@ -231,9 +235,9 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
         [userId, username, payload.displayName, payload.email, status],
       );
 
-      // The owner typed this email, which proves nothing about who owns the inbox. The login
-      // stays unverified until the cashier confirms the code sent to it on first login, and the
-      // real inbox owner can still sign up as an owner until then (see lib/ownerEmailClaim.ts).
+      // The owner typed this email, which proves nothing about who owns the inbox. The cashier
+      // can log in and work right away, but the login stays unverified, so the real inbox owner
+      // can still sign up and take the email over by code (see lib/ownerEmailClaim.ts).
       await client.query(
         `
           insert into public.app_auth_credentials (
@@ -285,7 +289,7 @@ router.post('/api/cashiers', requirePermission('can_manage_users'), async (req, 
       return serializeCashier(cashier.rows[0]);
     });
 
-    res.status(201).json({ cashier: result, needsEmailVerification: true });
+    res.status(201).json({ cashier: result });
   } catch (error) {
     next(error);
   }
@@ -344,14 +348,37 @@ router.patch('/api/cashiers/:cashierId', requirePermission('can_manage_users'), 
         );
       }
 
+      const credentialRow = await client.query(
+        `select user_id from public.app_auth_credentials where user_id = $1 limit 1`,
+        [cashierId],
+      );
+      const hasCredential = Boolean(credentialRow.rows[0]);
+
       const credentialUpdates: Record<string, unknown> = {};
       if (payload.email && payload.email !== existing.rows[0].email) {
-        // A new address has to be verified again by the cashier, like a new cashier login.
+        // A new address is unverified again, like a new cashier login: the cashier keeps
+        // working, and the real inbox owner can still take the email over.
         credentialUpdates.email = payload.email;
         credentialUpdates.email_verified_at = null;
       }
       if (payload.password) credentialUpdates.password_hash = await bcrypt.hash(payload.password, 12);
-      if (Object.keys(credentialUpdates).length > 0) {
+      if (!hasCredential) {
+        // The login was removed when the inbox owner took the email over. It comes back only
+        // with a new email and password; an active cashier without a login is refused.
+        const needsLogin = Object.keys(credentialUpdates).length > 0 || payload.status === 'active';
+        if (needsLogin && !(credentialUpdates.email && credentialUpdates.password_hash)) {
+          throw new ApiError(400, CASHIER_LOGIN_MISSING_MESSAGE);
+        }
+        if (needsLogin) {
+          await client.query(
+            `
+              insert into public.app_auth_credentials (user_id, email, password_hash, email_verified_at, updated_at)
+              values ($1, $2, $3, null, now())
+            `,
+            [cashierId, credentialUpdates.email, credentialUpdates.password_hash],
+          );
+        }
+      } else if (Object.keys(credentialUpdates).length > 0) {
         credentialUpdates.updated_at = new Date().toISOString();
         const { clause, values } = buildUpdateClause(credentialUpdates);
         await client.query(

@@ -1,16 +1,19 @@
 /**
  * Owner sign-up for an email held by an unverified cashier login.
  *
- * An owner can type any email when creating a cashier. Those logins are created unverified, so
- * the person who really owns the address must still be able to sign up as an owner. Register
- * does not touch the cashier login: it stores the sign-up here and emails an 'owner_claim' code.
- * Only confirming that code (proof of the inbox) moves the email from the cashier login to a new
- * owner account. A third party who only knows the email cannot knock out a cashier this way.
+ * An owner can type any email when creating a cashier. That cashier can log in and work right
+ * away, but the login stays email-unverified, so it never blocks the person who really owns the
+ * address. Register does not touch the cashier login: it stores the sign-up here and emails an
+ * 'owner_claim' code (its own email wording, bound to the sign-up screen by a flow token). Only
+ * confirming that code (proof of the inbox) moves the email from the cashier login to a new
+ * owner account, and the outlet owner is told so they can give the cashier another email.
+ * A third party who only knows the email cannot knock out a cashier this way.
  */
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../core/errors';
-import { addMinutes, resolveUniqueUsername } from '../core/helpers';
+import { addMinutes, insertNotification, resolveUniqueUsername } from '../core/helpers';
+import { log, serializeError } from '../core/errors';
 import { activateSecangkirTrial } from '../core/billing';
 import { createEmailCode } from '../core/email';
 import { revokeUserSessions } from '../core/session';
@@ -83,10 +86,18 @@ export async function discardOwnerEmailClaim(client: Queryable, email: string) {
   await client.query('delete from public.pending_owner_email_claims where email = $1', [email]);
 }
 
+export const CASHIER_EMAIL_CLAIMED_TITLE = 'Email kasir dipakai pemiliknya';
+
+export function cashierEmailClaimedMessage(cashierName: string) {
+  return `Pemilik email kasir ${cashierName} mendaftar KaffePOS dengan email itu, jadi login kasir ini berhenti. `
+    + 'Buka Pengaturan, Kasir, isi email dan password baru untuk kasir ini, lalu aktifkan lagi.';
+}
+
 /**
  * Called after a valid 'owner_claim' code: detaches the email from an unverified cashier login
- * (that login is turned off; it never signed in, since login needs a verified email) and
- * creates the owner account with the password chosen at sign-up, already verified.
+ * (its credential is removed, its sessions end, the profile and assignment are turned off, and
+ * the outlet owner gets a notification) and creates the owner account with the password chosen
+ * at sign-up, already verified.
  */
 export async function completeOwnerEmailClaim(client: PoolClient, email: string) {
   const pendingResult = await client.query(
@@ -106,7 +117,7 @@ export async function completeOwnerEmailClaim(client: PoolClient, email: string)
 
   const credentialResult = await client.query(
     `
-      select c.user_id, c.email_verified_at, p.role
+      select c.user_id, c.email_verified_at, p.role, p.display_name
       from public.app_auth_credentials c
       join public.profiles p on p.id = c.user_id
       where c.email = $1
@@ -115,7 +126,12 @@ export async function completeOwnerEmailClaim(client: PoolClient, email: string)
     `,
     [email],
   );
-  const credential = credentialResult.rows[0] as { user_id: string; email_verified_at: string | null; role: string | null } | undefined;
+  const credential = credentialResult.rows[0] as {
+    user_id: string;
+    email_verified_at: string | null;
+    role: string | null;
+    display_name: string | null;
+  } | undefined;
 
   if (credential) {
     if (credential.email_verified_at || credential.role !== 'cashier') {
@@ -129,11 +145,40 @@ export async function completeOwnerEmailClaim(client: PoolClient, email: string)
       `update public.profiles set email = null, account_status = 'inactive', updated_at = now() where id = $1 and role = 'cashier'`,
       [credential.user_id],
     );
-    await client.query(
-      `update public.cashier_outlet_assignments set status = 'inactive', updated_at = now() where cashier_id = $1`,
+    const assignments = await client.query(
+      `
+        update public.cashier_outlet_assignments
+        set status = 'inactive', updated_at = now()
+        where cashier_id = $1
+        returning owner_id, store_id
+      `,
       [credential.user_id],
     );
     await revokeUserSessions(client, credential.user_id);
+
+    const cashierName = credential.display_name?.trim() || email;
+    const notified = new Set<string>();
+    for (const row of assignments.rows as Array<{ owner_id: string | null; store_id: string | null }>) {
+      if (!row.owner_id || notified.has(row.owner_id)) continue;
+      notified.add(row.owner_id);
+      try {
+        await client.query('savepoint owner_claim_notify');
+        await insertNotification(
+          client,
+          row.owner_id,
+          CASHIER_EMAIL_CLAIMED_TITLE,
+          cashierEmailClaimedMessage(cashierName),
+          'warning',
+          { cashier_id: credential.user_id, reason: 'cashier_email_claimed' },
+          row.store_id,
+        );
+        await client.query('release savepoint owner_claim_notify');
+      } catch (error) {
+        // The email move must not fail because a notification could not be written.
+        await client.query('rollback to savepoint owner_claim_notify');
+        log('warn', 'owner_claim.notify_failed', { ownerId: row.owner_id, error: serializeError(error) });
+      }
+    }
   }
 
   const userId = randomUUID();

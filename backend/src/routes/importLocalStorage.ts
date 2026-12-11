@@ -14,6 +14,7 @@ import {
   assertStoreOwned,
 } from '../core';
 import type { PoolClient } from '../core/db';
+import { assertValidStoreLogoFields } from '../lib/storeLogo';
 
 const router = Router();
 
@@ -73,6 +74,20 @@ router.post('/api/import/local-storage', requirePermission('can_manage_settings'
           'receipt_custom_line2',
           'timezone',
         ]);
+        // Same logo rule as PATCH /api/stores/:storeId: an imported javascript: or markup logo
+        // would otherwise reach receipts and printed HTML. A refused logo is left out and
+        // reported, so the rest of the device data still moves over.
+        for (const field of ['logo_url', 'logo_base64'] as const) {
+          if (!(field in storeFields)) continue;
+          try {
+            const checked = assertValidStoreLogoFields({ [field]: storeFields[field] });
+            storeFields[field] = checked[field];
+          } catch (error) {
+            if (!(error instanceof ApiError)) throw error;
+            delete storeFields[field];
+            summary.skipped.push(`store_settings.${field} (invalid)`);
+          }
+        }
         if (Object.keys(storeFields).length > 0) {
           const { clause, values } = buildUpdateClause(storeFields);
           await client.query(
