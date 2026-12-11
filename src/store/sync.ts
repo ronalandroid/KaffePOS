@@ -35,6 +35,7 @@ import {
   OFFLINE_OUTBOX_EVENT,
   parkOfflineOperation,
   processOfflineOutbox,
+  readOfflineOutbox,
   type OfflineOperationType,
   type OfflineOutboxItem,
 } from '@/lib/offlineQueue';
@@ -76,6 +77,20 @@ export function classifySyncFailure(error: unknown): SyncFailureKind {
   if (isRetryableSyncError(error)) return 'retry';
   if (isConflictError(error)) return 'rejected';
   return 'attention';
+}
+
+const STOCK_SETUP_TABLES = new Set(['inventory', 'inventory_unit_conversions']);
+const MISSING_STOCK_SETUP = /Bahan inventory tidak ditemukan|Konversi satuan/i;
+
+/**
+ * A sale refused because its ingredient or unit conversion is not on the server yet,
+ * while that item is still waiting in this device's queue: retry it on the next sync
+ * (marked failed, not "Perlu dicek"), since it succeeds once the item is sent.
+ */
+export function retryWhileStockSetupPending(error: unknown, queuedWrites: PendingWrite[]): unknown {
+  if (!(error instanceof ApiError) || error.status !== 400 || !MISSING_STOCK_SETUP.test(error.message)) return error;
+  const setupPending = queuedWrites.some((pw) => STOCK_SETUP_TABLES.has(pw.table) && pw.op !== 'delete');
+  return setupPending ? new Error(error.message) : error;
 }
 
 export function getPendingWrites(storeId: string | null): PendingWrite[] {
@@ -143,7 +158,21 @@ function refuseDemoWrites(handlers: OutboxHandlers): OutboxHandlers {
   ])) as OutboxHandlers;
 }
 
-async function replayPendingWrite(pw: PendingWrite) {
+/**
+ * Replays one queued write. A delete the server answers with 404 already reached the
+ * state the user asked for (someone removed the row first), so it counts as done. A 404
+ * on a create or update is still shown in the sync center.
+ */
+export async function replayPendingWrite(pw: PendingWrite) {
+  try {
+    await sendPendingWrite(pw);
+  } catch (error) {
+    if (pw.op === 'delete' && error instanceof ApiError && error.status === 404) return;
+    throw error;
+  }
+}
+
+async function sendPendingWrite(pw: PendingWrite) {
   if (pw.table === 'menu_items') {
     if (pw.op === 'insert') await createMenuItem(pw.data);
     if (pw.op === 'update' && pw.id) await updateMenuItem(pw.id, pw.data);
@@ -184,11 +213,65 @@ export async function flushPending() {
   useStore.setState({ syncing: true, syncStatus: 'syncing' });
   await updateSyncIndicators(storeId, { syncing: true });
 
+  const parked: string[] = [];
+  // Written to the outbox during this flush; the outbox pass below must not send them again.
+  const parkedIds = new Set<string>();
+  const replayLegacy = async (batch: PendingWrite[]) => {
+    const kept: PendingWrite[] = [];
+    for (const pw of batch) {
+      try {
+        assertDemoWriteAllowed();
+        await replayPendingWrite(pw);
+      } catch (e) {
+        // Log which offline write failed so a failing item leaves a diagnostic trail.
+        console.error('[KaffePOS] pending_write.flush_failed', { table: pw.table, op: pw.op, id: pw.id, error: e });
+        if (classifySyncFailure(e) === 'retry') {
+          kept.push(pw);
+          continue;
+        }
+        // The server refused it. Move it to the outbox, where it stays on the device and
+        // shows in the sync center (failed: retried next sync; "Perlu dicek": waits for the
+        // user), instead of deleting what the user recorded.
+        try {
+          const parkedItem = await parkOfflineOperation(storeId, {
+            operation: 'legacy.pending_write',
+            payload: pw as unknown as Record<string, unknown>,
+            idempotencyKey: `legacy:${pw.table}:${pw.op}:${pw.id ?? String(pw.data.id ?? '')}:${makeClientUuid()}`,
+          }, e);
+          if (parkedItem) parkedIds.add(parkedItem.id);
+          parked.push(e instanceof Error ? e.message : String(e));
+        } catch (parkError) {
+          console.error('[KaffePOS] pending_write.park_failed', { table: pw.table, op: pw.op, error: parkError });
+          kept.push(pw);
+        }
+      }
+    }
+    return kept;
+  };
+
+  // Creates and updates go before the outbox: an offline sale whose recipe uses an
+  // ingredient or unit conversion created offline is refused until that row exists on
+  // the server. Deletes go after it, so a sale made before an offline delete still finds
+  // its ingredient.
+  const remaining: PendingWrite[] = await replayLegacy(writes.filter((pw) => pw.op !== 'delete'));
+  savePendingWrites(storeId, [...remaining, ...writes.filter((pw) => pw.op === 'delete')]);
+  const queuedSetup: PendingWrite[] = [
+    ...remaining,
+    ...(await readOfflineOutbox(storeId))
+      .filter((item) => item.operation === 'legacy.pending_write' && item.sync_status !== 'resolved' && item.sync_status !== 'synced')
+      .map((item) => item.payload as unknown as PendingWrite),
+  ];
+
   await processOfflineOutbox(storeId, refuseDemoWrites({
     'transaction.create': async (item) => {
       // offline_replay tells the server the sale already happened on the device, so stock
       // that ran out meanwhile is recorded as a shortfall instead of rejecting the sale.
-      const data = await checkoutTransaction({ ...item.payload, offline_replay: true });
+      let data: unknown;
+      try {
+        data = await checkoutTransaction({ ...item.payload, offline_replay: true });
+      } catch (error) {
+        throw retryWhileStockSetupPending(error, queuedSetup);
+      }
       const savedTx = data as Transaction;
       markInserted(savedTx.id);
       useStore.setState((state) => ({
@@ -269,38 +352,11 @@ export async function flushPending() {
     'legacy.pending_write': async (item) => {
       await replayPendingWrite(item.payload as unknown as PendingWrite);
     },
-  }));
+  }), { skipIds: parkedIds });
 
-  const remaining: PendingWrite[] = [];
-  const parked: string[] = [];
-  for (const pw of writes) {
-    try {
-      assertDemoWriteAllowed();
-      await replayPendingWrite(pw);
-    } catch (e) {
-      // Log which offline write failed so a failing item leaves a diagnostic trail.
-      console.error('[KaffePOS] pending_write.flush_failed', { table: pw.table, op: pw.op, id: pw.id, error: e });
-      if (classifySyncFailure(e) === 'retry') {
-        remaining.push(pw);
-        continue;
-      }
-      // The server refused it. Move it to the outbox, where it stays on the device and
-      // shows in the sync center (failed: retried next sync; "Perlu dicek": waits for the
-      // user), instead of deleting what the user recorded.
-      try {
-        await parkOfflineOperation(storeId, {
-          operation: 'legacy.pending_write',
-          payload: pw as unknown as Record<string, unknown>,
-          idempotencyKey: `legacy:${pw.table}:${pw.op}:${pw.id ?? String(pw.data.id ?? '')}:${makeClientUuid()}`,
-        }, e);
-        parked.push(e instanceof Error ? e.message : String(e));
-      } catch (parkError) {
-        console.error('[KaffePOS] pending_write.park_failed', { table: pw.table, op: pw.op, error: parkError });
-        remaining.push(pw);
-      }
-    }
-  }
+  remaining.push(...await replayLegacy(writes.filter((pw) => pw.op === 'delete')));
   savePendingWrites(storeId, remaining);
+
   if (parked.length > 0) {
     const reason = parked[0].replace(/[.\s]+$/, '');
     const message = `${parked.length} catatan offline belum diterima server: ${reason}. Datanya masih ada di perangkat, cek di Pusat Sinkronisasi.`;
