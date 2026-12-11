@@ -10,7 +10,6 @@ import {
   serializeError,
   authenticate,
   requireAdmin,
-  getDatabaseProviderSummary,
 } from '../core';
 import { envDeprecations } from '../core/env';
 import { validateBackendDeploymentConfig } from '../lib/deploymentReadiness';
@@ -99,7 +98,7 @@ export type SystemStatusPayload = {
   time: string;
   checks: {
     backend: { ok: boolean };
-    database: { ok: boolean; latencyMs?: number | null; provider?: 'insforge' | 'postgresql' };
+    database: { ok: boolean; latencyMs?: number | null; provider?: 'postgresql' };
     email: { ok: boolean; provider: string; fromEmail: string | null };
     payment: {
       ok: boolean;
@@ -171,7 +170,6 @@ function buildSystemStatusPayload(params: {
   const paymentReady = isPaymentConfigured();
   const paymentCommercialReady = isCommercialPaymentReady();
 
-  const dbProvider = getDatabaseProviderSummary();
 
   return {
     ok: params.ok,
@@ -184,7 +182,7 @@ function buildSystemStatusPayload(params: {
       database: {
         ok: params.databaseOk,
         latencyMs: params.databaseLatencyMs,
-        provider: dbProvider.provider,
+        provider: 'postgresql',
       },
       email: {
         ok: emailReady,
@@ -285,7 +283,6 @@ function getShuttingDown() {
 
 router.get('/health', async (_req, res) => {
   const startedAt = Date.now();
-  const dbProvider = getDatabaseProviderSummary();
   try {
     const db = await pool.query('select now() as now');
     res.json({
@@ -299,7 +296,7 @@ router.get('/health', async (_req, res) => {
       checks: {
         database: {
           ok: true,
-          provider: dbProvider.provider,
+          provider: 'postgresql',
           latencyMs: Date.now() - startedAt,
           time: db.rows[0]?.now ?? null,
         },
@@ -318,7 +315,7 @@ router.get('/health', async (_req, res) => {
       checks: {
         database: {
           ok: false,
-          provider: dbProvider.provider,
+          provider: 'postgresql',
           latencyMs: Date.now() - startedAt,
         },
       },

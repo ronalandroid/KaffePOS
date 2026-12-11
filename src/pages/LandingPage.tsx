@@ -569,7 +569,7 @@ export default function LandingPage() {
                   Infrastruktur Kelas Produksi
                 </p>
                 <h2 className="mt-3 font-display text-3xl font-extrabold tracking-tight text-slate-900 md:text-4xl">
-                  Sinkronisasi Cloud Tanpa Kompromi dengan InsForge &amp; Mayar v2
+                  Data outlet di server KaffePOS, pembayaran lewat Mayar
                 </h2>
               </div>
               <p className="max-w-md text-sm font-medium leading-7 text-slate-600">
@@ -762,7 +762,7 @@ export default function LandingPage() {
               Unduh APK Kasir Khusus Outlet Terdaftar
             </h3>
             <p className="kaffe-safe-text mb-7 text-center text-sm font-medium leading-7 text-slate-600 sm:text-base">
-              Untuk menjaga keamanan sinkronisasi InsForge Cloud dan lisensi perangkat, installer APK Android tersedia langsung di dalam Dashboard setelah Anda membuat akun outlet gratis.
+              Untuk menjaga keamanan sinkronisasi data dan lisensi perangkat, installer APK Android tersedia langsung di dalam Dashboard setelah Anda membuat akun outlet gratis.
             </p>
             <div className="flex flex-col gap-3">
               <button
@@ -956,7 +956,7 @@ export default function LandingPage() {
 
               <div className="mt-8 flex flex-col items-center justify-between gap-4 border-t border-slate-100 pt-6 sm:flex-row">
                 <div className="kaffe-safe-text font-mono text-xs font-bold text-slate-400">
-                  InsForge Cloud RLS &bull; Mayar API v2 Verified &bull; 2026
+                  PostgreSQL &bull; Mayar API v2 &bull; 2026
                 </div>
                 <button
                   type="button"

@@ -37,12 +37,12 @@ describe('database SSL config', () => {
     })).toMatchObject({ rejectUnauthorized: false });
   });
 
-  it('auto-enables verified TLS for InsForge PostgreSQL connection strings', () => {
+  it('auto-enables verified TLS when the connection string asks for sslmode=require', () => {
     expect(buildDatabaseSslConfig({
       DB_SSL: 'false',
       DB_SSL_REJECT_UNAUTHORIZED: 'true',
       DB_SSL_CA: undefined,
-      DATABASE_URL: 'postgresql://postgres:secret@849uckhn.ap-southeast.database.insforge.app:5432/insforge?sslmode=require',
+      DATABASE_URL: 'postgresql://postgres:secret@db.example.com:5432/kaffepos?sslmode=require',
     })).toMatchObject({ rejectUnauthorized: true });
   });
 });

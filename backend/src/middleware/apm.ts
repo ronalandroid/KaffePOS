@@ -18,6 +18,7 @@ import {
   trackBusinessMetric,
 } from '../lib/monitoring';
 import { redactUrlSecrets } from '../lib/redactUrl';
+import { getClientIp } from '../lib/clientIp';
 
 type QueryablePool = Pool & { __kaffeposApmPatched?: boolean };
 
@@ -78,7 +79,7 @@ export function requestLoggingMiddleware(): RequestHandler {
         route,
         statusCode: res.statusCode,
         durationMs,
-        ip: req.ip,
+        ip: getClientIp(req),
         userId: (req as any).authUser?.id ?? null,
         userAgent: req.get('user-agent') ?? null,
       });

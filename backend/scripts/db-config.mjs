@@ -1,7 +1,6 @@
 function isManagedTlsDatabaseUrl(connectionString) {
   if (!connectionString) return false;
   return (
-    /\.database\.insforge\.app(?::\d+)?(?:\/|$)/i.test(connectionString) ||
     /[?&]sslmode=(?:require|verify-ca|verify-full)(?:&|$)/i.test(connectionString)
   );
 }

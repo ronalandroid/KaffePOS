@@ -15,7 +15,6 @@ type DatabaseSslEnv = Pick<Env, 'DB_SSL' | 'DB_SSL_REJECT_UNAUTHORIZED' | 'DB_SS
 export function isManagedTlsDatabaseUrl(connectionString?: string): boolean {
   if (!connectionString) return false;
   return (
-    /\.database\.insforge\.app(?::\d+)?(?:\/|$)/i.test(connectionString) ||
     /[?&]sslmode=(?:require|verify-ca|verify-full)(?:&|$)/i.test(connectionString)
   );
 }

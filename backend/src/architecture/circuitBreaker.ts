@@ -189,7 +189,7 @@ export const emailCircuitBreaker = circuitBreakerRegistry.getOrCreate({
 });
 
 export const aiGatewayCircuitBreaker = circuitBreakerRegistry.getOrCreate({
-  name: 'insforge-ai-gateway',
+  name: 'ai-gateway',
   failureThreshold: 4,
   resetTimeoutMs: 45_000,
   callTimeoutMs: 15_000,

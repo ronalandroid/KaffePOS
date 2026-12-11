@@ -152,7 +152,7 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
       await writeAuditLog({
         userId: req.authUser?.id ?? null,
         action: 'admin.access_denied',
-        ip: req.ip,
+        ip: getClientIp(req),
         details: { method: req.method, path: req.originalUrl },
       });
       next(new ApiError(403, 'Akses admin ditolak.'));
@@ -172,7 +172,7 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
         await writeAuditLog({
           userId: req.authUser!.id,
           action: 'admin.mfa_required',
-          ip: req.ip,
+          ip: getClientIp(req),
           details: { method: req.method, path: req.originalUrl },
         });
         next(new ApiError(403, 'Admin MFA wajib diaktifkan.'));
@@ -185,7 +185,7 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
         void writeAuditLog({
           userId: req.authUser?.id ?? null,
           action: `admin.${req.method.toLowerCase()}.${req.path}`,
-          ip: req.ip,
+          ip: getClientIp(req),
           details: { method: req.method, path: req.originalUrl, params: req.params, statusCode: res.statusCode },
         });
       }

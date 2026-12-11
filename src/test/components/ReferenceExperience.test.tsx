@@ -46,7 +46,7 @@ describe('KaffePOS reference experience', () => {
     expect(screen.getByTestId('reference-device-showcase')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Satu POS untuk Mengelola Operasional Cafe Lebih Rapi/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Coba Demo Live/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /Sinkronisasi Cloud Tanpa Kompromi dengan InsForge & Mayar v2/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Data outlet di server KaffePOS, pembayaran lewat Mayar/i })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Ubah Transaksi Harian Jadi Keputusan Bisnis/i })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Mulai dari Outlet Kecil, Siap untuk Berkembang/i })).toBeInTheDocument();
 

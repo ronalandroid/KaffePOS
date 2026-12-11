@@ -44,6 +44,7 @@ import {
 } from '../core/email';
 import { handleReferralRegistration } from '../lib/affiliateWebhookHelper';
 import { writeAuditLog } from '../lib/auditLog';
+import { getClientIp } from '../lib/clientIp';
 import {
   getPermissionsForRole,
   normalizeUserRole,
@@ -192,12 +193,12 @@ async function recordFailedLogin(email: string, userId: string | null, req: Requ
     [email, userId],
   );
 
-  await writeAuditLog({ userId, action: 'auth.failed_login', ip: req.ip, details: { email, failedAttempts: result.rows[0]?.failed_attempts ?? 1 } });
+  await writeAuditLog({ userId, action: 'auth.failed_login', ip: getClientIp(req), details: { email, failedAttempts: result.rows[0]?.failed_attempts ?? 1 } });
 
   const lockedUntil = result.rows[0]?.locked_until ? new Date(result.rows[0].locked_until) : null;
   if (lockedUntil && !result.rows[0]?.notified_at) {
     await pool.query('update public.auth_account_lockouts set notified_at = now() where email = $1', [email]);
-    await writeAuditLog({ userId, action: 'auth.account_lockout', ip: req.ip, details: { email, lockedUntil: lockedUntil.toISOString() } });
+    await writeAuditLog({ userId, action: 'auth.account_lockout', ip: getClientIp(req), details: { email, lockedUntil: lockedUntil.toISOString() } });
     await sendAccountLockoutEmail(email, lockedUntil).catch((error) => {
       log('warn', 'auth.lockout_email_failed', { email, error: serializeError(error) });
     });
@@ -583,7 +584,7 @@ async function handleLogin(req: Request, res: any, next: any) {
         'Login berhasil',
         'Sesi baru KaffePOS berhasil dibuat di perangkat kamu.',
         'info',
-        { ip: req.ip },
+        { ip: getClientIp(req) },
       );
 
       await syncProfileSubscriptionState(client, credential.user_id as string);
@@ -816,7 +817,7 @@ router.post('/api/auth/password/reset', authEmailRateLimiter, async (req, res, n
       return { userId: tokenRow.user_id as string };
     });
 
-    await writeAuditLog({ userId: resetResult.userId, action: 'auth.password_change', ip: req.ip, details: { email } });
+    await writeAuditLog({ userId: resetResult.userId, action: 'auth.password_change', ip: getClientIp(req), details: { email } });
 
     res.json({
       success: true,

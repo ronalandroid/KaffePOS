@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { pool } from '../core/db';
 import { log, serializeError } from '../core/errors';
+import { getClientIp } from './clientIp';
 
 type AuditAction =
   | 'auth.login.success'
@@ -108,7 +109,7 @@ export async function writeAuditLog(input: AuditLogInput): Promise<void> {
 export function getRequestAuditContext(req: any) {
   return {
     userId: req.authUser?.id ?? null,
-    ip: req.ip ?? req.socket?.remoteAddress ?? null,
+    ip: getClientIp(req),
     userAgent: req.header?.('user-agent') ?? null,
   };
 }
