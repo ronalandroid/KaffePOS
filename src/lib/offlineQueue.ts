@@ -340,10 +340,12 @@ export function deriveConnectivityMode(input: {
 export async function processOfflineOutbox(
   storeId: string,
   handlers: Partial<Record<OfflineOperationType, (item: OfflineOutboxItem) => Promise<void>>>,
+  options: { skipIds?: ReadonlySet<string> } = {},
 ): Promise<OfflineOutboxSummary> {
   const initialItems = await readOfflineOutbox(storeId);
   const now = Date.now();
   const queue = initialItems.filter((item) => {
+    if (options.skipIds?.has(item.id)) return false;
     if (item.sync_status === 'pending' || item.sync_status === 'failed') return true;
     if (item.sync_status !== 'syncing') return false;
     const updatedAt = new Date(item.updated_at).getTime();
@@ -395,6 +397,7 @@ export function isConflictError(error: unknown) {
   // A sale held back by the free plan limit, or any write from the view-only demo.
   if ((error as { code?: unknown }).code === 'PLAN_LIMIT_REACHED') return true;
   if (isDemoViewOnlyError(error)) return true;
-  // Validation refusals and duplicates: the data itself has to change.
-  return maybeStatus === 400 || maybeStatus === 409 || maybeStatus === 412 || maybeStatus === 422;
+  // Validation refusals, duplicates and a body over the server limit (413): the data
+  // itself has to change, so sending it again gives the same answer.
+  return maybeStatus === 400 || maybeStatus === 409 || maybeStatus === 412 || maybeStatus === 413 || maybeStatus === 422;
 }

@@ -39,15 +39,19 @@ function write(storeId: string, entries: PendingRestock[]) {
   }
 }
 
-/** The id of an unconfirmed restock with the same item, qty and cost, or a new one. */
-export function getRestockId(storeId: string, itemId: string, qty: number, totalCost: number) {
+/**
+ * The unconfirmed restock with the same item, qty and cost, or a new one. createdAt is
+ * the time of the first attempt: the restock expense uses it as its date, and the
+ * restockId as its id, so every retry of one restock sends the same expense.
+ */
+export function getPendingRestock(storeId: string, itemId: string, qty: number, totalCost: number) {
   const key = restockKey(itemId, qty, totalCost);
   const entries = read(storeId);
   const existing = entries.find((entry) => entry.key === key);
-  if (existing) return existing.restockId;
-  const restockId = makeClientUuid();
-  write(storeId, [...entries, { key, restockId, createdAt: Date.now() }]);
-  return restockId;
+  if (existing) return { restockId: existing.restockId, createdAt: existing.createdAt };
+  const entry = { key, restockId: makeClientUuid(), createdAt: Date.now() };
+  write(storeId, [...entries, entry]);
+  return { restockId: entry.restockId, createdAt: entry.createdAt };
 }
 
 /** The server answered (applied or refused), so the id must not be reused. */

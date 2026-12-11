@@ -529,6 +529,51 @@ describe('Transaction Flow (useStore)', () => {
     expect(vi.mocked(restockInventoryItem).mock.calls[2][1].restock_id).not.toBe(firstId);
   });
 
+  it('biaya restock memakai restock_id sebagai id dan tanggal percobaan pertama', async () => {
+    const milk = { id: 'inv_milk', store_id: 'store_123', name: 'Susu', stock: 10, unit: 'L', min_stock: 2, cost_per_unit: 20000 } as any;
+    useStore.setState({ inventory: [milk], expenses: [] });
+    vi.mocked(restockInventoryItem).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(
+      useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 100000 } as any),
+    ).rejects.toThrow();
+    const firstAttemptDone = Date.now();
+
+    vi.mocked(restockInventoryItem).mockResolvedValueOnce({ ...milk, stock: 15 });
+    // The expense answer is lost too: the queued fallback must be the exact expense sent.
+    vi.mocked(createExpense).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 100000 } as any);
+
+    const restockId = vi.mocked(restockInventoryItem).mock.calls[0][1].restock_id;
+    const sent = vi.mocked(createExpense).mock.calls[0][0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ id: restockId, amount: 100000, description: 'Restock Susu', source: 'inventory' });
+    expect(Date.parse(String(sent.date))).toBeLessThanOrEqual(firstAttemptDone);
+    const queued = JSON.parse(localStorage.getItem('kpos_pending_writes_store_123') || '[]');
+    expect(queued).toEqual([{ table: 'expenses', op: 'insert', data: sent }]);
+  });
+
+  it('dua restock identik yang menunggu jawaban hanya mencatat satu biaya', async () => {
+    const milk = { id: 'inv_milk', store_id: 'store_123', name: 'Susu', stock: 10, unit: 'L', min_stock: 2, cost_per_unit: 20000 } as any;
+    useStore.setState({ inventory: [milk], expenses: [] });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(restockInventoryItem).mockImplementation(async () => { await gate; return { ...milk, stock: 15 }; });
+    vi.mocked(createExpense).mockImplementation(async (payload) => payload as any);
+
+    const first = useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 100000 } as any);
+    const second = useStore.getState().saveInventoryItem({ type: 'restock', id: 'inv_milk', name: 'Susu', qty: 5, cost: 100000 } as any);
+    release();
+    await Promise.all([first, second]);
+
+    const calls = vi.mocked(createExpense).mock.calls.map((call) => call[0]);
+    expect(calls).toHaveLength(2);
+    // Same id and fields: the server stores one expense and answers the replay with it.
+    expect(calls[1]).toEqual(calls[0]);
+    expect(useStore.getState().expenses).toHaveLength(1);
+    vi.mocked(restockInventoryItem).mockReset();
+    vi.mocked(createExpense).mockReset();
+  });
+
   it('restock yang ditolak server tidak menyimpan restock_id untuk dipakai ulang', async () => {
     const milk = { id: 'inv_milk', store_id: 'store_123', name: 'Susu', stock: 10, unit: 'L', min_stock: 2, cost_per_unit: 20000 } as any;
     useStore.setState({ inventory: [milk] });

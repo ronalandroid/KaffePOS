@@ -12,6 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/hooks/useStore';
 import { createStore, getStores, getSubscriptionUsageLimits, type SubscriptionUsageLimits } from '@/lib/backendApi';
 import { normalizeUserFacingError } from '@/lib/errorMessages';
+import { flushOfflineOpeningCash, getOfflineOpeningCash } from '@/store/openingCashQueue';
 import { getStoreCacheKey } from '@/utils/sessionIsolation';
 import { ToastContainer, useToast } from './ui/Toast';
 import DailyOpeningModal, { useNeedsOpeningCash } from './pos/DailyOpeningModal';
@@ -163,21 +164,24 @@ export default function AppShell() {
   }, [needsOpening]);
 
   // ── Sync offline queue saat online kembali ───────────────────
+  // Saldo awal yang dicatat offline baru dihapus dari perangkat setelah server menerimanya.
+  // Yang ditolak server pindah ke Pusat Sinkronisasi, tidak hilang.
+  const openingFlushInFlight = useRef(false);
   useEffect(() => {
-    if (!isOnline) return;
-    const OFFLINE_KEY = 'kpos_opening_offline_queue';
-    try {
-      const queue = JSON.parse(localStorage.getItem(OFFLINE_KEY) || '[]');
-      if (queue.length === 0) return;
-      // Sync semua antrian di background
-      localStorage.removeItem(OFFLINE_KEY);
-      queue.forEach((entry:any) => {
-        saveCashRegister(entry as Partial<any>).catch((error: unknown) => {
-          showToast(`Saldo awal yang dicatat offline belum tersimpan. ${normalizeUserFacingError(error, 'Catat ulang saldo awal di Buka Shift.')}`, 'error');
-        });
-      });
-    } catch { /* ignore */ }
-  }, [isOnline, saveCashRegister, showToast]);
+    if (!isOnline || !storeId || openingFlushInFlight.current) return;
+    if (getOfflineOpeningCash().length === 0) return;
+    openingFlushInFlight.current = true;
+    flushOfflineOpeningCash(storeId, (entry) => saveCashRegister(entry))
+      .then((refused) => {
+        if (refused.length === 0) return;
+        const reason = refused[0].replace(/[.\s]+$/, '');
+        showToast(`Saldo awal yang dicatat offline belum diterima server: ${reason}. Datanya masih ada di perangkat, cek di Pusat Sinkronisasi.`, 'error');
+      })
+      .catch((error: unknown) => {
+        console.error('[AppShell] opening_cash_flush_failed', error);
+      })
+      .finally(() => { openingFlushInFlight.current = false; });
+  }, [isOnline, storeId, saveCashRegister, showToast]);
 
   const initDone    = useRef(false);
   const isMounted   = useRef(true);
