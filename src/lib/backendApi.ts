@@ -650,6 +650,8 @@ export const activateAdminSubscription = (payload: {
   billingCycle: string;
   paymentAmount: number;
   paymentNote?: string;
+  /** Start from the current expiry of the same plan instead of now. Only the Perpanjang action sets it. */
+  extendFromCurrentExpiry?: boolean;
 }) => apiFetch<{ success: boolean; subscription: SubscriptionRecord; message: string }>('/api/admin/subscriptions/activate', {
   method: 'POST',
   json: payload,
