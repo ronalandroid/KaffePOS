@@ -101,6 +101,10 @@ export const envSchema = z.object({
   // Public webhook URL registered in Mayar (defaults to API_BASE_URL + MAYAR_WEBHOOK_PATH).
   MAYAR_CALLBACK_URL: z.string().trim().url().optional(),
   MAYAR_PAYMENT_DUE_MINUTES: z.coerce.number().int().positive().default(60),
+  // POS QRIS (a cafe's customer paying a sale through Mayar). Off by default: every POS QRIS
+  // payment would settle into KaffePOS's single Mayar account, not the cafe's. Subscription
+  // payments are not affected by this flag.
+  POS_QRIS_ENABLED: z.union([z.literal('true'), z.literal('false')]).optional().default('false'),
   SUBSCRIPTION_PAYMENT_MODE: subscriptionPaymentModeSchema,
   AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
   AUTH_LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),

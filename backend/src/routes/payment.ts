@@ -21,6 +21,7 @@ import {
 } from '../core';
 import { PaymentService, paymentCreateSchema } from '../services/PaymentService';
 import { createPaymentProvider, getActivePaymentProviderName } from '../payments/payment-provider.factory';
+import { requirePosQrisEnabled } from '../lib/posQris';
 
 const router = Router();
 
@@ -197,8 +198,12 @@ async function createGenericSubscriptionPayment(req: Parameters<Parameters<typeo
   }
 }
 
-router.post('/api/payment/create-transaction', requirePermission('can_use_pos'), paymentCreateRateLimiter, createTransaction);
-router.post('/api/payment/create', requirePermission('can_use_pos'), paymentCreateRateLimiter, createTransaction);
+// POS QRIS entry point. Off unless POS_QRIS_ENABLED=true; see lib/posQris.ts for what must be fixed
+// first (pos-qris-funds-single-platform-account, pos-qris-paid-but-not-recorded-on-stock,
+// pos-qris-ignores-modifiers, pos-payment-no-reconciliation). Webhooks and the status route below
+// stay open so orders created before the switch still settle.
+router.post('/api/payment/create-transaction', requirePermission('can_use_pos'), requirePosQrisEnabled, paymentCreateRateLimiter, createTransaction);
+router.post('/api/payment/create', requirePermission('can_use_pos'), requirePosQrisEnabled, paymentCreateRateLimiter, createTransaction);
 router.post('/api/payments/start', requirePermission('can_manage_billing'), paymentCreateRateLimiter, createGenericSubscriptionPayment);
 router.get('/api/payment/orders/:orderId', requirePermission('can_use_pos'), async (req, res, next) => {
   try {
