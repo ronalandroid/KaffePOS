@@ -1,0 +1,133 @@
+import type { Request, RequestHandler, Response } from 'express';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const client = { query: vi.fn(), release: vi.fn() };
+
+vi.mock('../../core/helpers', async () => {
+  const actual = await vi.importActual<typeof import('../../core/helpers')>('../../core/helpers');
+  return { ...actual, syncProfileSubscriptionState: vi.fn(async () => undefined) };
+});
+
+vi.mock('../../core', async () => {
+  const actual = await vi.importActual<typeof import('../../core')>('../../core');
+  return {
+    ...actual,
+    pool: { query: vi.fn() },
+    withTransaction: vi.fn(async (callback: (c: typeof client) => unknown) => callback(client)),
+  };
+});
+
+vi.mock('bcryptjs', () => ({ default: { hash: vi.fn(async () => 'hashed') } }));
+
+import storesRouter from '../stores';
+
+const OWNER = '22222222-2222-4222-8222-222222222222';
+const STORE = '11111111-1111-4111-8111-111111111111';
+const FUTURE = new Date(Date.now() + 10 * 86_400_000).toISOString();
+
+const PLANS = {
+  free: { tier: 'free', is_pro: false, pro_plan: null, pro_expires_at: null },
+  kopiSusu: { tier: 'pro', is_pro: true, pro_plan: 'kopi_susu', pro_expires_at: FUTURE },
+  trial: { tier: 'pro', is_pro: true, pro_plan: 'secangkir', pro_expires_at: FUTURE },
+  signature: { tier: 'pro', is_pro: true, pro_plan: 'signature', pro_expires_at: FUTURE },
+};
+
+function mockDb(plan: Record<string, unknown>, existingStores: number) {
+  client.query.mockImplementation(async (input: unknown) => {
+    const sql = typeof input === 'string' ? input : String((input as { text?: string } | undefined)?.text ?? '');
+    if (sql.includes('select tier, is_pro, pro_plan')) return { rows: [plan] };
+    if (sql.includes('count(*)::int as total from public.stores')) return { rows: [{ total: existingStores }] };
+    if (sql.includes('insert into public.stores')) return { rows: [{ id: 'new-store', owner_id: OWNER, store_name: 'Kedai Baru' }] };
+    if (sql.includes('from public.stores s')) return { rows: [{ id: STORE }] }; // assertStoreOwned
+    if (sql.includes('from public.cashier_outlet_assignments a')) {
+      return { rows: [{ id: 'cashier-1', email: 'kasir@kedai.id', role: 'cashier', account_status: 'active', store_id: STORE }] };
+    }
+    return { rows: [] };
+  });
+}
+
+async function run(method: 'post', path: string, body: Record<string, unknown>) {
+  const layer = (storesRouter as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: RequestHandler }> } }> })
+    .stack.find((entry) => entry.route?.path === path && entry.route.methods[method]);
+  if (!layer?.route) throw new Error(`route ${path} not found`);
+  const req = {
+    method: method.toUpperCase(),
+    originalUrl: path,
+    body,
+    params: {},
+    query: {},
+    authUser: { id: OWNER, email: 'owner@kedai.id', role: 'owner_admin', permissions: [] },
+  } as unknown as Request;
+  const res = {
+    statusCode: 200,
+    body: undefined as unknown,
+    status(code: number) { this.statusCode = code; return this; },
+    json(payload: unknown) { this.body = payload; return this; },
+  };
+  let error: unknown;
+  for (const { handle } of layer.route.stack) {
+    let advanced = false;
+    await handle(req, res as unknown as Response, (err?: unknown) => { advanced = true; error = err; });
+    if (error || !advanced) break;
+  }
+  return { res, error };
+}
+
+const cashierBody = { storeId: STORE, displayName: 'Rina', email: 'kasir@kedai.id', password: 'password-kasir-1', status: 'active' };
+
+describe('POST /api/stores plan limit', () => {
+  beforeEach(() => client.query.mockReset());
+
+  it('lets every plan create its first outlet', async () => {
+    mockDb(PLANS.free, 0);
+    const { res, error } = await run('post', '/api/stores', { store_name: 'Kedai Pertama' });
+    expect(error).toBeUndefined();
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('blocks a second outlet below Signature', async () => {
+    for (const plan of [PLANS.free, PLANS.kopiSusu]) {
+      mockDb(plan, 1);
+      const { error } = await run('post', '/api/stores', { store_name: 'Kedai Kedua' });
+      expect(error).toMatchObject({ status: 403 });
+      expect(String((error as Error).message)).toContain('Upgrade paket');
+      expect(client.query.mock.calls.some(([sql]) => String(sql).includes('insert into public.stores'))).toBe(false);
+    }
+  });
+
+  it('allows a second outlet on Signature or an active trial', async () => {
+    for (const plan of [PLANS.signature, PLANS.trial]) {
+      mockDb(plan, 1);
+      const { res, error } = await run('post', '/api/stores', { store_name: 'Kedai Kedua' });
+      expect(error).toBeUndefined();
+      expect(res.statusCode).toBe(201);
+    }
+  });
+});
+
+describe('POST /api/cashiers plan limit', () => {
+  beforeEach(() => client.query.mockReset());
+
+  it('blocks cashier accounts below Signature', async () => {
+    for (const plan of [PLANS.free, PLANS.kopiSusu]) {
+      mockDb(plan, 1);
+      const { error } = await run('post', '/api/cashiers', cashierBody);
+      expect(error).toMatchObject({ status: 403 });
+      expect(client.query.mock.calls.some(([sql]) => String(sql).includes('insert into public.app_auth_credentials'))).toBe(false);
+    }
+  });
+
+  it('creates a cashier on Signature', async () => {
+    mockDb(PLANS.signature, 1);
+    const { res, error } = await run('post', '/api/cashiers', cashierBody);
+    expect(error).toBeUndefined();
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('refuses to create a cashier login for an admin email', async () => {
+    mockDb(PLANS.signature, 1);
+    const { error } = await run('post', '/api/cashiers', { ...cashierBody, email: 'kaffeposapp@gmail.com' });
+    expect(error).toMatchObject({ status: 409 });
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes('insert into public.app_auth_credentials'))).toBe(false);
+  });
+});
